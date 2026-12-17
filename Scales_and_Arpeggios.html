@@ -461,8 +461,8 @@ footer {
   </footer>
 
 <script>
-window.SA_VERSION = "1.1.1";
-window.SA_BUILDDATE = "2026-12-17 19:34";
+window.SA_VERSION = "1.1.2";
+window.SA_BUILDDATE = "2026-12-17 19:49";
 </script>
 <script>
 /* ============================================================
@@ -1048,7 +1048,14 @@ window.SA = window.SA || {};
    *
    * `positions` is ordered for playing: the anchor root FIRST, then every
    * remaining tone ascending in pitch — so a drill can start on the root at
-   * the low E (or A) string, climb to the high e string, and return. */
+   * the low E (or A) string, climb to the high e string, and return.
+   *
+   * v1.1.2: duplicate-pitch unisons are dropped — when two positions in the
+   * window sound the SAME pitch (e.g. G-string fret 7 and B-string fret 3
+   * are both D4), the lower-string one is kept and the other skipped. The
+   * kept order is ascending pitch; keeping the lower string preserves the
+   * standard box fingering (the higher position then plays the next distinct
+   * pitch). The anchor root is never dropped. */
   var CAGED_SPANS = [3, 4, 5, 6];
   var STRING_NAMES = ['E', 'A', 'D', 'G', 'B', 'e'];
 
@@ -1114,6 +1121,30 @@ window.SA = window.SA || {};
       if (!complete) return;
       /* order: anchor root first, then ascending pitch */
       positions.sort(function (a, b) { return a.midi - b.midi || a.string - b.string; });
+      /* v1.1.2: drop duplicate-pitch unisons. When two positions sound the
+       * same pitch (e.g. G-str f7 and B-str f3 are both D4), keep the
+       * lower-string one and skip the other — the run then steps to the
+       * next distinct pitch instead of repeating the tone. The anchor root
+       * is registered first and never dropped, so a duplicate of the root
+       * pitch on another string (e.g. low-E C3 under an A-string C3 anchor)
+       * is the one skipped. */
+      var kept = [];
+      var seenPitch = {};
+      var anchorPos = null;
+      positions.forEach(function (p) {
+        if (!anchorPos && p.string === anchor.string && p.fret === anchor.fret) anchorPos = p;
+      });
+      if (anchorPos) {
+        seenPitch[anchorPos.midi] = true;
+        kept.push(anchorPos);
+      }
+      positions.forEach(function (p) {
+        if (p === anchorPos) return;
+        if (seenPitch[p.midi]) return;
+        seenPitch[p.midi] = true;
+        kept.push(p);
+      });
+      positions = kept;
       var rootIdx = -1;
       for (var i = 0; i < positions.length; i++) {
         if (positions[i].string === anchor.string && positions[i].fret === anchor.fret) {

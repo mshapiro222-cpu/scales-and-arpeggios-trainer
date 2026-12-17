@@ -22,11 +22,13 @@
  *      degree == first semitone index producing that pc
  *   V3 root is positions[0] and is the lowest-midi position
  *   V4 completeness: every scale note in the window is present, except the
- *      documented A-anchor low-E skip
+ *      documented A-anchor low-E skip, except positions dropped as
+ *      duplicate-pitch unisons (v1.1.2)
  *   V5 ordering matches the documented sort (midi asc, string asc, root first)
  *   V6 anchor fields consistent with window computation
  *   V7 anchors unique across shapes; shape count <= anchor count
  *   V8 empty result <=> no window covers the full scale (fallback contract)
+ *   V9 (v1.1.2) no two positions share a midi (no repeated tone in a run)
  *
  * Run: node tests/exhaustive_shapes_test.js
  * ============================================================ */
@@ -79,7 +81,7 @@ function oracle(tuningId, root, semis, span) {
   const shapes = [];
   for (const anchor of anchors) {
     const hi = Math.min(FRETS, anchor.fret + span - 1);
-    const positions = [];
+    let positions = [];
     for (let s2 = 0; s2 < t.pcs.length; s2++) {
       for (let f2 = anchor.fret; f2 <= hi; f2++) {
         const pc = (t.pcs[s2] + f2) % 12;
@@ -96,6 +98,18 @@ function oracle(tuningId, root, semis, span) {
     const complete = allPcs.every(pc => covered[pc]);
     if (!complete) continue;                     /* D3 coverage filter */
     positions.sort((a, b) => a.midi - b.midi || a.string - b.string);
+    /* v1.1.2: drop duplicate-pitch unisons (anchor registered first, never dropped) */
+    const kept = [];
+    const seenPitch = {};
+    const anchorPos = positions.find(p => p.string === anchor.string && p.fret === anchor.fret);
+    if (anchorPos) { seenPitch[anchorPos.midi] = true; kept.push(anchorPos); }
+    for (const p of positions) {
+      if (p === anchorPos) continue;
+      if (seenPitch[p.midi]) continue;
+      seenPitch[p.midi] = true;
+      kept.push(p);
+    }
+    positions = kept;
     let rootIdx = positions.findIndex(p => p.string === anchor.string && p.fret === anchor.fret);
     if (rootIdx > 0) positions.unshift(positions.splice(rootIdx, 1)[0]);
     shapes.push({
@@ -156,6 +170,14 @@ function checkShape(tag, shape, t, semis, rpc, span) {
   /* V6 anchor fields */
   if (shape.minFret !== shape.anchorFret)
     return viol(tag, 'V6 minFret != anchorFret');
+  /* V9 (v1.1.2) no repeated pitch anywhere in the shape */
+  const midisSeen = {};
+  for (const p of pos) {
+    if (midisSeen[p.midi])
+      return viol(tag, 'V9 duplicate pitch ' + p.midi + ' at ' + p.string + ':' + p.fret +
+        ' (also at earlier position)');
+    midisSeen[p.midi] = true;
+  }
   const expectedMax = Math.min(FRETS, shape.anchorFret + span - 1);
   if (shape.maxFret !== expectedMax)
     return viol(tag, 'V6 maxFret ' + shape.maxFret + ' != ' + expectedMax);
@@ -197,7 +219,19 @@ function oracle2(t, semis, rpc, anchorString, anchorFret, span) {
       positions.push({ string: s2, fret: f2, pc, midi, degree: degreeOf[pc] });
     }
   }
-  return { positions };
+  /* v1.1.2: dedup duplicate pitches (anchor registered first, never dropped) */
+  positions.sort((a, b) => a.midi - b.midi || a.string - b.string);
+  const kept = [];
+  const seenPitch = {};
+  const anchorPos = positions.find(p => p.string === anchorString && p.fret === anchorFret);
+  if (anchorPos) { seenPitch[anchorPos.midi] = true; kept.push(anchorPos); }
+  for (const p of positions) {
+    if (p === anchorPos) continue;
+    if (seenPitch[p.midi]) continue;
+    seenPitch[p.midi] = true;
+    kept.push(p);
+  }
+  return { positions: kept };
 }
 
 /* ---- main sweep ---- */

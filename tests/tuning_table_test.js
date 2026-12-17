@@ -75,7 +75,9 @@ check('D on G string at fret 7 (midi 62) — same pitch as B-string fret 3',
 
 /* 3. THE USER SCENARIO: C major pentatonic, standard, shape anchored
  *    A-string fret 3, span 5 (frets 3–7). Expected positions, computed
- *    here from hardcoded ground-truth midis + scale pcs {C,D,E,G,A}: */
+ *    here from hardcoded ground-truth midis + scale pcs {C,D,E,G,A}:
+ *    v1.1.2 also skips duplicate-pitch unisons (B-str f3 = D4 duplicates
+ *    G-str f7 = D4; the lower-string position is kept). */
 console.log('3. user scenario: C maj pent, anchor A-str f3, frets 3-7');
 const PENT_C = [0, 2, 4, 7, 9]; /* C D E G A */
 const expected = [];
@@ -86,16 +88,27 @@ for (let s = 1; s <= 5; s++) {          /* low E excluded: A-anchor rule drops
     if (PENT_C.indexOf(((midi % 12) + 12) % 12) >= 0) expected.push({ string: s, fret: f, midi: midi });
   }
 }
+/* dedup duplicate pitches: anchor first, then ascending; first position per
+ * pitch wins (s3f7 D4=62 kept, s4f3 dropped; a low-E duplicate of the root
+ * pitch would be dropped in favor of the anchor) */
+const expectedDedup = [];
+const seenPitch = {};
+expected.sort((a, b) => a.midi - b.midi || a.string - b.string);
+for (const p of expected) {
+  if (seenPitch[p.midi]) continue;
+  seenPitch[p.midi] = true;
+  expectedDedup.push(p);
+}
 /* expected: s1: C3(48) D3(50) E3(52) | s2: G3(55) A3(57) | s3: C4(60) D4(62)
- *           | s4: D4(62) E4(64) | s5: G4(67) A4(69)  => 11 positions */
-check('expected set has 11 positions', expected.length === 11, 'got ' + expected.length);
+ *           | s4: E4(64) | s5: G4(67) A4(69)  => 10 positions */
+check('expected set has 10 positions after dedup', expectedDedup.length === 10, 'got ' + expectedDedup.length);
 
 const shapes = T.scaleShapes('standard', 0, T.SCALE_BY_ID['maj_pent'].semis, 5);
 const target = shapes.find(sh => sh.anchorString === 1 && sh.anchorFret === 3);
 check('shape anchored A-string fret 3 exists', !!target);
 if (target) {
   const got = target.positions.map(p => p.string + ':' + p.fret).sort();
-  const want = expected.map(p => p.string + ':' + p.fret).sort();
+  const want = expectedDedup.map(p => p.string + ':' + p.fret).sort();
   check('shape positions match ground truth exactly',
     JSON.stringify(got) === JSON.stringify(want),
     'got ' + got.join(' ') + '\n       want ' + want.join(' '));
@@ -115,6 +128,15 @@ if (target) {
   check('root first (C3=48)', target.positions[0].midi === 48);
   const sorted = target.positions.slice(1).every((p, i) => p.midi >= target.positions[i].midi);
   check('ascending after root', sorted);
+  /* v1.1.2: no repeated pitch anywhere in the run */
+  let dup = 0;
+  for (let i = 1; i < target.positions.length; i++) {
+    if (target.positions[i].midi === target.positions[i - 1].midi) dup++;
+  }
+  check('no repeated tone in the run (v1.1.2 unison skip)', dup === 0, dup + ' duplicates');
+  check('B-str f3 (D4 unison) skipped, G-str f7 (D4) kept',
+    !target.positions.some(p => p.string === 4 && p.fret === 3) &&
+    target.positions.some(p => p.string === 3 && p.fret === 7));
 }
 
 /* 4. sweep: every key × scale × span × anchor on standard tuning —
