@@ -279,7 +279,7 @@ window.SA = window.SA || {};
           durBeats: durBeats,
           midi: p.midi,
           chan: 'guitar',
-          vel: 0.85,
+          vel: 0.78,
           string: p.string,
           fret: p.fret
         });
@@ -299,7 +299,7 @@ window.SA = window.SA || {};
         durBeats: durBeats,
         midi: p.midi,
         chan: 'guitar',
-        vel: 0.85,
+        vel: 0.78,
         string: p.string,
         fret: p.fret
       });

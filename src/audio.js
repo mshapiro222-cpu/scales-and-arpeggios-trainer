@@ -589,10 +589,17 @@ window.SA = window.SA || {};
         if (ev.step === stepInLoop) {
           var when = time;
           var freq = SA.Theory.midiToFreq(ev.midi);
+          /* subtle swing articulation: off-beat (odd subdivision step) notes
+           * get a slight velocity accent so swung lines groove like a jazz
+           * player lifting the off-beats. Base velocity is lowered a touch
+           * so the accented off-beat stays distinct without clipping. */
+          var baseVel = ev.chan === 'bass' ? 0.72 : 0.78;
+          var swingAccent = (transport.swing && sub === 2 && stepInBeat % 2 === 1) ? 1.15 : 1;
+          var vel = Math.min(1, baseVel * swingAccent);
           if (ev.chan === 'bass') {
-            playBassNote(freq, when, Math.max(noteDur, ev.durBeats || 0.5) * bd * 0.92, ev.vel || 0.8, transport.bassTone);
+            playBassNote(freq, when, Math.max(noteDur, ev.durBeats || 0.5) * bd * 0.92, Math.min(1, (ev.vel || 0.72) * swingAccent), transport.bassTone);
           } else {
-            playGuitarNote(freq, when, Math.max(noteDur, ev.durBeats || 0.5) * bd * 0.92, ev.vel || 0.85, transport.guitarTone);
+            playGuitarNote(freq, when, Math.max(noteDur, ev.durBeats || 0.5) * bd * 0.92, vel, transport.guitarTone);
           }
           if (transport.onStep) transport.onStep({ beat: beatPos, midi: ev.midi, chan: ev.chan || 'guitar', time: when, string: ev.string, fret: ev.fret });
         }
