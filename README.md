@@ -49,6 +49,10 @@ drag it into a browser window). It runs entirely from `file://`.
   or 2&4 backbeat feel, and a full mixer (Master, Guitar, Bass, Drone,
   Metronome — volume + mute for each).
 - **Speed Trainer** — optional auto BPM ramp (+2 or +5 every N loops).
+- **Reset to Defaults** — a ↺ Reset button on each of the three pages restores
+  every setting (key, scale/arp, shape, clamp, tempo, band, mixer) to factory
+  defaults — even mid-playback. Parameter changes (scale, key, shape, tuning,
+  clamp, …) take effect live while the transport is running.
 
 ## Keyboard shortcuts
 
@@ -76,11 +80,22 @@ src/
   app.js         state, UI, sequencer, diatonic cycle, shortcuts, persistence
   styles.css     dark high-contrast studio UI
   template.html  HTML shell with /*__CSS__*/ style placeholders
-build.py         build / archive / version / push script
+build.py         build / archive / version / test-gate / push script
 tests/
-  smoke_test.js    theory + engine unit tests (run with plain node)
-  dom_test.js      jsdom integration test of the built HTML (needs jsdom)
-  pattern_audit.js all-pattern sequencing audit (gapless runs, sustains)
+  smoke_test.js             theory + engine unit tests (plain node)
+  probe_spelling.js         spelling ground-truth probe (plain node)
+  dom_test.js               jsdom integration test of the built HTML (needs jsdom)
+  pattern_audit.js          all-pattern sequencing audit (gapless runs, sustains)
+  regression_adversarial.js 29 regression checks for the fixed defects (SRC_DIR)
+  exhaustive_shapes_test.js full scaleShapes contract sweep: 4 tunings x 12 roots
+                            x 20 scales x spans 3-8 vs an independent oracle (SRC_DIR)
+  bass_wiring_test.js       D4 bass contract + app wiring, built HTML (HTML_PATH)
+  persistence_test.js       save -> reload -> restore cycle, built HTML (HTML_PATH)
+  scheduler_stress_test.js  mid-playback tempo/subdivision/pattern stress, built HTML
+  random_pattern_test.js    D9: strict-mode execution + nearest-neighbour oracle
+  live_switch_test.js       D10/D11 stale-event-cache + live-switch regressions
+                            and the reset-button feature test, built HTML (HTML_PATH)
+  extract_backup_src.js     helper: extracts pre-fix scripts for reproduction
 archive/         prior compiled HTML versions (automatic)
 VERSION.txt      semantic version
 ```
@@ -88,29 +103,48 @@ VERSION.txt      semantic version
 ## Build & release
 
 ```bash
-python build.py                # build Scales_and_Arpeggios.html from src/
+python build.py                # build + run the full regression gate
 python build.py --bump patch   # bump VERSION.txt (patch|minor|major), then build
-python build.py --push         # archive old HTML, build, git commit, push to main
+python build.py --push         # archive old HTML, build, test-gate, commit, push
+python build.py --skip-tests   # emergency builds only — skips the regression gate
 ```
 
 The build inlines all CSS/JS into one self-contained HTML file, stamps the
 version and build date into the page, and moves any previous compiled HTML
 into `archive/Scales_and_Arpeggios_v<old>_<timestamp>.html` before
-overwriting. `--push` commits with the version message and pushes to
-`git@github.com:mshapiro222-cpu/scales-and-arpeggios-trainer.git` (SSH).
+overwriting. **After building, the full regression suite (11 suites) runs
+against the new build; a build is rejected (non-zero exit) if any suite
+fails** — the previous build stays in `archive/`. `--push` only commits and
+pushes after the gate passes. The configured remote is
+`git@github.com:mshapiro222-cpu/scales-and-arpeggios-trainer.git` (SSH);
+note `build.py` would create an HTTPS remote if none existed yet.
 
 ## Verification
 
 ```bash
-node --check src/theory.js && node --check src/audio.js && \
-node --check src/bass.js && node --check src/fretboard.js && node --check src/app.js
-python build.py
-node tests/smoke_test.js     # theory/engine unit tests (48 checks)
-node tests/dom_test.js       # jsdom integration: UI wiring, sequencer, audio graph (47 checks)
-node tests/pattern_audit.js  # every pattern gapless + sustains (20 checks)
+python build.py                # runs all 11 suites against the fresh build
 ```
 
-`dom_test.js` loads the built HTML in jsdom with a stubbed AudioContext and
-verifies end-to-end behavior: selectors, fretboard orientation, event
-generation (steady 8th-note runs, shape-drill ordering), keyboard shortcuts,
-and that every scheduled note is wired to the audio destination.
+Or individually:
+
+```bash
+node tests/smoke_test.js             # theory/engine unit tests
+node tests/probe_spelling.js         # spelling ground truth (every key x mode)
+node tests/dom_test.js               # jsdom integration: UI, sequencer, audio graph
+node tests/pattern_audit.js          # every pattern gapless + sustains
+node tests/regression_adversarial.js # defect regressions (SRC_DIR=/path/to/src)
+node tests/exhaustive_shapes_test.js # 5,760-invocation scaleShapes sweep (SRC_DIR)
+node tests/bass_wiring_test.js       # bass contract + app wiring (HTML_PATH)
+node tests/persistence_test.js       # settings save/reload cycle (HTML_PATH)
+node tests/scheduler_stress_test.js  # scheduler stress (HTML_PATH)
+node tests/random_pattern_test.js    # random-pattern strict-mode + oracle
+node tests/live_switch_test.js       # stale-cache + live-switch + reset (HTML_PATH)
+```
+
+`HTML_PATH` / `SRC_DIR` env vars let every suite run against alternative
+builds or source trees — used to prove each regression test fails against a
+deliberately defective variant. `dom_test.js` and the HTML-driven suites load
+the built HTML in jsdom with a stubbed AudioContext; note that jsdom does not
+enforce `'use strict'`, so strict-mode violations are covered by
+`random_pattern_test.js` via strict evaluation of the extracted function
+instead.

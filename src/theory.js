@@ -46,34 +46,34 @@ window.SA = window.SA || {};
       flat:  ['D♭','E♭','F','G♭','A♭','B♭','C'] },
     { id: 'D',  label: 'D',        rootPc: 2,  auto: ['D','E','F♯','G','A','B','C♯'],
       sharp: ['D','E','F♯','G','A','B','C♯'],
-      flat:  ['D♭','E♭','F','G♭','A♭','B♭','C'] },
+      flat:  ['D','E','F♯','G','A','B','C♯'] },
     { id: 'Eb', label: 'E♭',       rootPc: 3,  auto: ['E♭','F','G','A♭','B♭','C','D'],
-      sharp: ['D♯','E♯','F♯','G♯','A♯','B♯','C♯'],
+      sharp: ['D♯','E♯','F♯♯','G♯','A♯','B♯','C♯'],
       flat:  ['E♭','F','G','A♭','B♭','C','D'] },
     { id: 'E',  label: 'E',        rootPc: 4,  auto: ['E','F♯','G♯','A','B','C♯','D♯'],
       sharp: ['E','F♯','G♯','A','B','C♯','D♯'],
-      flat:  ['F','G','A','B♭','C','D','E'] },
+      flat:  ['E','F♯','G♯','A','B','C♯','D♯'] },
     { id: 'F',  label: 'F',        rootPc: 5,  auto: ['F','G','A','B♭','C','D','E'],
-      sharp: ['E♯','F♯','G♯','A','B','C♯','D♯'],
+      sharp: ['F','G','A','B♭','C','D','E'],
       flat:  ['F','G','A','B♭','C','D','E'] },
     { id: 'Gb', label: 'G♭ / F♯', rootPc: 6,  auto: ['G♭','A♭','B♭','C♭','D♭','E♭','F'],
       sharp: ['F♯','G♯','A♯','B','C♯','D♯','E♯'],
       flat:  ['G♭','A♭','B♭','C♭','D♭','E♭','F'] },
     { id: 'G',  label: 'G',        rootPc: 7,  auto: ['G','A','B','C','D','E','F♯'],
       sharp: ['G','A','B','C','D','E','F♯'],
-      flat:  ['G♭','A♭','B♭','C♭','D♭','E♭','F'] },
+      flat:  ['G','A','B','C','D','E','F♯'] },
     { id: 'Ab', label: 'A♭',       rootPc: 8,  auto: ['A♭','B♭','C','D♭','E♭','F','G'],
-      sharp: ['G♯','A♯','B','C♯','D♯','E♯','F♯'],
+      sharp: ['G♯','A♯','B','C♯','D♯','E♯','F♯♯'],
       flat:  ['A♭','B♭','C','D♭','E♭','F','G'] },
     { id: 'A',  label: 'A',        rootPc: 9,  auto: ['A','B','C♯','D','E','F♯','G♯'],
       sharp: ['A','B','C♯','D','E','F♯','G♯'],
-      flat:  ['B♭','C','D♭','E♭','F','G','A'] },
+      flat:  ['A','B','C♯','D','E','F♯','G♯'] },
     { id: 'Bb', label: 'B♭',       rootPc: 10, auto: ['B♭','C','D','E♭','F','G','A'],
-      sharp: ['A♯','B♯','C♯','D♯','E♯','F♯','G♯'],
+      sharp: ['A♯','B♯','C♯♯','D♯','E♯','F♯','G♯'],
       flat:  ['B♭','C','D','E♭','F','G','A'] },
     { id: 'B',  label: 'B',        rootPc: 11, auto: ['B','C♯','D♯','E','F♯','G♯','A♯'],
       sharp: ['B','C♯','D♯','E','F♯','G♯','A♯'],
-      flat:  ['C','D','E♭','E','F♯','G','A'] }
+      flat:  ['C♭','D♭','E♭','F♭','G♭','A♭','B♭'] }
   ];
 
   var KEY_BY_ID = {};
@@ -347,8 +347,13 @@ window.SA = window.SA || {};
   function pcOfName(name) {
     var letter = name.charAt(0).toUpperCase();
     var pc = pcOfLetter(letter);
-    if (name.indexOf(String.fromCharCode(9839)) >= 0) pc = (pc + 1) % 12;
-    if (name.indexOf(String.fromCharCode(9837)) >= 0) pc = (pc + 11) % 12;
+    /* count every accidental — double sharps/flats (F♯♯, B♭♭) occur in
+     * enharmonic respellings and must each shift the pitch class */
+    var SHARP = String.fromCharCode(9839), FLAT = String.fromCharCode(9837);
+    for (var i = 0; i < name.length; i++) {
+      if (name.charAt(i) === SHARP) pc = (pc + 1) % 12;
+      else if (name.charAt(i) === FLAT) pc = (pc + 11) % 12;
+    }
     return pc;
   }
 
@@ -622,6 +627,16 @@ window.SA = window.SA || {};
         }
       }
       if (!positions.length) return;
+      /* Coverage filter: only offer shapes whose window can actually play the
+       * whole scale. A narrow window (e.g. span 3) cannot hold every pitch
+       * class of a 7-note scale, and presenting such partial boxes as
+       * "positions" would make drills play incomplete scales. When no window
+       * holds the full scale the list is empty and the app falls back to
+       * full-neck distribution (currentPositions/pickPositions). */
+      var covered = {};
+      positions.forEach(function (p) { covered[p.pc] = true; });
+      var complete = Object.keys(pcSet).every(function (pc) { return covered[pc]; });
+      if (!complete) return;
       /* order: anchor root first, then ascending pitch */
       positions.sort(function (a, b) { return a.midi - b.midi || a.string - b.string; });
       var rootIdx = -1;
@@ -633,8 +648,8 @@ window.SA = window.SA || {};
       if (rootIdx > 0) positions.unshift(positions.splice(rootIdx, 1)[0]);
       var an = STRING_NAMES[anchor.string] + (anchor.fret === 0 ? ' (open)' : ' fret ' + anchor.fret);
       shapes.push({
-        id: 'shape_' + ai,
-        name: 'Shape ' + (ai + 1) + ' — root on ' + an + ' (frets ' + minFret + '–' + hi + ')',
+        id: 'shape_' + shapes.length,
+        name: 'Shape ' + (shapes.length + 1) + ' — root on ' + an + ' (frets ' + minFret + '–' + hi + ')',
         shortName: 'Root ' + an + ', frets ' + minFret + '–' + hi,
         anchorString: anchor.string,
         anchorFret: anchor.fret,

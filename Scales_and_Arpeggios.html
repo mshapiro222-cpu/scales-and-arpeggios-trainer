@@ -461,8 +461,8 @@ footer {
   </footer>
 
 <script>
-window.SA_VERSION = "1.0.3";
-window.SA_BUILDDATE = "2026-12-17 15:03";
+window.SA_VERSION = "1.1.0";
+window.SA_BUILDDATE = "2026-12-17 18:51";
 </script>
 <script>
 /* ============================================================
@@ -513,34 +513,34 @@ window.SA = window.SA || {};
       flat:  ['D♭','E♭','F','G♭','A♭','B♭','C'] },
     { id: 'D',  label: 'D',        rootPc: 2,  auto: ['D','E','F♯','G','A','B','C♯'],
       sharp: ['D','E','F♯','G','A','B','C♯'],
-      flat:  ['D♭','E♭','F','G♭','A♭','B♭','C'] },
+      flat:  ['D','E','F♯','G','A','B','C♯'] },
     { id: 'Eb', label: 'E♭',       rootPc: 3,  auto: ['E♭','F','G','A♭','B♭','C','D'],
-      sharp: ['D♯','E♯','F♯','G♯','A♯','B♯','C♯'],
+      sharp: ['D♯','E♯','F♯♯','G♯','A♯','B♯','C♯'],
       flat:  ['E♭','F','G','A♭','B♭','C','D'] },
     { id: 'E',  label: 'E',        rootPc: 4,  auto: ['E','F♯','G♯','A','B','C♯','D♯'],
       sharp: ['E','F♯','G♯','A','B','C♯','D♯'],
-      flat:  ['F','G','A','B♭','C','D','E'] },
+      flat:  ['E','F♯','G♯','A','B','C♯','D♯'] },
     { id: 'F',  label: 'F',        rootPc: 5,  auto: ['F','G','A','B♭','C','D','E'],
-      sharp: ['E♯','F♯','G♯','A','B','C♯','D♯'],
+      sharp: ['F','G','A','B♭','C','D','E'],
       flat:  ['F','G','A','B♭','C','D','E'] },
     { id: 'Gb', label: 'G♭ / F♯', rootPc: 6,  auto: ['G♭','A♭','B♭','C♭','D♭','E♭','F'],
       sharp: ['F♯','G♯','A♯','B','C♯','D♯','E♯'],
       flat:  ['G♭','A♭','B♭','C♭','D♭','E♭','F'] },
     { id: 'G',  label: 'G',        rootPc: 7,  auto: ['G','A','B','C','D','E','F♯'],
       sharp: ['G','A','B','C','D','E','F♯'],
-      flat:  ['G♭','A♭','B♭','C♭','D♭','E♭','F'] },
+      flat:  ['G','A','B','C','D','E','F♯'] },
     { id: 'Ab', label: 'A♭',       rootPc: 8,  auto: ['A♭','B♭','C','D♭','E♭','F','G'],
-      sharp: ['G♯','A♯','B','C♯','D♯','E♯','F♯'],
+      sharp: ['G♯','A♯','B','C♯','D♯','E♯','F♯♯'],
       flat:  ['A♭','B♭','C','D♭','E♭','F','G'] },
     { id: 'A',  label: 'A',        rootPc: 9,  auto: ['A','B','C♯','D','E','F♯','G♯'],
       sharp: ['A','B','C♯','D','E','F♯','G♯'],
-      flat:  ['B♭','C','D♭','E♭','F','G','A'] },
+      flat:  ['A','B','C♯','D','E','F♯','G♯'] },
     { id: 'Bb', label: 'B♭',       rootPc: 10, auto: ['B♭','C','D','E♭','F','G','A'],
-      sharp: ['A♯','B♯','C♯','D♯','E♯','F♯','G♯'],
+      sharp: ['A♯','B♯','C♯♯','D♯','E♯','F♯','G♯'],
       flat:  ['B♭','C','D','E♭','F','G','A'] },
     { id: 'B',  label: 'B',        rootPc: 11, auto: ['B','C♯','D♯','E','F♯','G♯','A♯'],
       sharp: ['B','C♯','D♯','E','F♯','G♯','A♯'],
-      flat:  ['C','D','E♭','E','F♯','G','A'] }
+      flat:  ['C♭','D♭','E♭','F♭','G♭','A♭','B♭'] }
   ];
 
   var KEY_BY_ID = {};
@@ -814,8 +814,13 @@ window.SA = window.SA || {};
   function pcOfName(name) {
     var letter = name.charAt(0).toUpperCase();
     var pc = pcOfLetter(letter);
-    if (name.indexOf(String.fromCharCode(9839)) >= 0) pc = (pc + 1) % 12;
-    if (name.indexOf(String.fromCharCode(9837)) >= 0) pc = (pc + 11) % 12;
+    /* count every accidental — double sharps/flats (F♯♯, B♭♭) occur in
+     * enharmonic respellings and must each shift the pitch class */
+    var SHARP = String.fromCharCode(9839), FLAT = String.fromCharCode(9837);
+    for (var i = 0; i < name.length; i++) {
+      if (name.charAt(i) === SHARP) pc = (pc + 1) % 12;
+      else if (name.charAt(i) === FLAT) pc = (pc + 11) % 12;
+    }
     return pc;
   }
 
@@ -1089,6 +1094,16 @@ window.SA = window.SA || {};
         }
       }
       if (!positions.length) return;
+      /* Coverage filter: only offer shapes whose window can actually play the
+       * whole scale. A narrow window (e.g. span 3) cannot hold every pitch
+       * class of a 7-note scale, and presenting such partial boxes as
+       * "positions" would make drills play incomplete scales. When no window
+       * holds the full scale the list is empty and the app falls back to
+       * full-neck distribution (currentPositions/pickPositions). */
+      var covered = {};
+      positions.forEach(function (p) { covered[p.pc] = true; });
+      var complete = Object.keys(pcSet).every(function (pc) { return covered[pc]; });
+      if (!complete) return;
       /* order: anchor root first, then ascending pitch */
       positions.sort(function (a, b) { return a.midi - b.midi || a.string - b.string; });
       var rootIdx = -1;
@@ -1100,8 +1115,8 @@ window.SA = window.SA || {};
       if (rootIdx > 0) positions.unshift(positions.splice(rootIdx, 1)[0]);
       var an = STRING_NAMES[anchor.string] + (anchor.fret === 0 ? ' (open)' : ' fret ' + anchor.fret);
       shapes.push({
-        id: 'shape_' + ai,
-        name: 'Shape ' + (ai + 1) + ' — root on ' + an + ' (frets ' + minFret + '–' + hi + ')',
+        id: 'shape_' + shapes.length,
+        name: 'Shape ' + (shapes.length + 1) + ' — root on ' + an + ' (frets ' + minFret + '–' + hi + ')',
         shortName: 'Root ' + an + ', frets ' + minFret + '–' + hi,
         anchorString: anchor.string,
         anchorFret: anchor.fret,
@@ -1431,14 +1446,26 @@ window.SA = window.SA || {};
   /* ---------- channel definitions ---------- */
   var CHANNELS = ['master', 'guitar', 'bass', 'drone', 'metronome'];
 
+  /* Mixer defaults — single source of truth, also used by resetMixer() */
+  var MIXER_DEFAULTS = { master: 0.9, guitar: 0.85, bass: 0.8, drone: 0.4, metronome: 0.9 };
+
   /* Mixer state: { channel: { vol: 0..1, muted: bool } } */
   var mixer = {
-    master:    { vol: 0.9,  muted: false },
-    guitar:    { vol: 0.85, muted: false },
-    bass:      { vol: 0.8,  muted: false },
-    drone:     { vol: 0.4,  muted: false },
-    metronome: { vol: 0.9,  muted: false }
+    master:    { vol: MIXER_DEFAULTS.master,    muted: false },
+    guitar:    { vol: MIXER_DEFAULTS.guitar,    muted: false },
+    bass:      { vol: MIXER_DEFAULTS.bass,      muted: false },
+    drone:     { vol: MIXER_DEFAULTS.drone,     muted: false },
+    metronome: { vol: MIXER_DEFAULTS.metronome, muted: false }
   };
+
+  function resetMixer() {
+    CHANNELS.forEach(function (name) {
+      if (!mixer[name]) return;
+      mixer[name].vol = MIXER_DEFAULTS[name];
+      mixer[name].muted = false;
+    });
+    applyMixer();
+  }
 
   /* ---------- context / graph ---------- */
 
@@ -1863,10 +1890,12 @@ window.SA = window.SA || {};
       /* 16ths: delay every odd 16th (the "e" and "a") toward the next
        * even 16th — classic swung-16th shuffle. Even 16ths stay on grid. */
       var grid = beatDur / 4;
-      if (step % 2 === 0) return { t: step * grid, dur: grid * (r * 2 - 1) + grid * (1 - r) };
-      /* odd step: push toward next even slot by (r - 0.5) */
       var push = (r - 0.5) * grid * 2;
-      return { t: step * grid + push, dur: grid * (1 - r) * 2 };
+      /* even step rings until the pushed odd step: grid + push = 2r*grid;
+       * odd step rings until the next even step: grid - push = 2(1-r)*grid.
+       * (The pair always sums to exactly one beat-half, 2*grid.) */
+      if (step % 2 === 0) return { t: step * grid, dur: grid + push };
+      return { t: step * grid + push, dur: grid - push };
     }
     /* triplets & quarters: no swing applied */
     var dur = beatDur / subdivision;
@@ -1913,6 +1942,11 @@ window.SA = window.SA || {};
     transport.running = true;
     transport._stepIndex = 0;
     transport._loopIndex = 0;
+    /* A fresh play must never reuse the previous run's event cache: settings
+     * (scale / key / shape / tuning / pattern …) may have changed while the
+     * transport was stopped, and the cache is otherwise only regenerated at
+     * loop boundaries — which made Play replay stale notes. */
+    transport._eventsForLoop = null;
     transport._startTime = ctx.currentTime + 0.06;
     transport._nextStepTime = transport._startTime;
     transport._timer = setInterval(schedulerTick, LOOKAHEAD_MS);
@@ -1922,6 +1956,9 @@ window.SA = window.SA || {};
   function stop() {
     transport.running = false;
     if (transport._timer) { clearInterval(transport._timer); transport._timer = null; }
+    /* the event cache belongs to the run that just ended — drop it so a
+     * later Play (or any reader) can never observe stale notes */
+    transport._eventsForLoop = null;
     stopDroneNodes(false);
   }
 
@@ -1968,16 +2005,22 @@ window.SA = window.SA || {};
     var sub = transport.subdivision;
     var bd = beatDur();
     var totalSteps = stepsPerBar();
-    var stepInLoop = ((stepIndex % totalSteps) + totalSteps) % totalSteps;
+    /* Count-in: when enabled, the first bar of loop 0 is metronome-only AND
+     * the sequence itself starts at step 0 right after that bar. Shifting the
+     * musical index by the count-in bar keeps multi-bar loops from losing
+     * their first bar to the count-in (which would start the music
+     * mid-sequence). During the count-in bar itself the raw step index is
+     * used so beats 1–4 of the count-in keep their accents. */
+    var countOffset = (transport.countIn && transport._loopIndex === 0) ? sub * 4 : 0;
+    var inCountInBar = stepIndex < countOffset;
+    var musicalIndex = inCountInBar ? stepIndex : stepIndex - countOffset;
+    var stepInLoop = ((musicalIndex % totalSteps) + totalSteps) % totalSteps;
     var stepInBeat = stepInLoop % sub;
     var beatInLoop = Math.floor(stepInLoop / sub);
     var beatPos = beatInLoop + swingStepTime(stepInBeat, sub, 1, transport.swing, transport.swingRatio).t / bd;
 
     var st = swingStepTime(stepInBeat, sub, bd, transport.swing, transport.swingRatio);
     var noteDur = st.dur;
-
-    /* count-in bar: first bar of loop 0 plays metronome only */
-    var inCountInBar = transport.countIn && transport._loopIndex === 0 && stepIndex < sub * 4;
 
     /* --- metronome --- */
     if (transport.metroOn) {
@@ -2007,11 +2050,15 @@ window.SA = window.SA || {};
            * so the accented off-beat stays distinct without clipping. */
           var baseVel = ev.chan === 'bass' ? 0.72 : 0.78;
           var swingAccent = (transport.swing && sub === 2 && stepInBeat % 2 === 1) ? 1.15 : 1;
-          var vel = Math.min(1, baseVel * swingAccent);
+          /* ring for the longer of: the swing slot (seconds) or the event's
+           * own duration (beats → seconds). Both operands must be in seconds
+           * — comparing noteDur (s) against ev.durBeats (beats) directly made
+           * slow tempos (<60 BPM) double-scale the duration and overlap notes. */
+          var ringSec = Math.max(noteDur, (ev.durBeats || 0.5) * bd) * 0.92;
           if (ev.chan === 'bass') {
-            playBassNote(freq, when, Math.max(noteDur, ev.durBeats || 0.5) * bd * 0.92, Math.min(1, (ev.vel || 0.72) * swingAccent), transport.bassTone);
+            playBassNote(freq, when, ringSec, Math.min(1, (ev.vel || 0.72) * swingAccent), transport.bassTone);
           } else {
-            playGuitarNote(freq, when, Math.max(noteDur, ev.durBeats || 0.5) * bd * 0.92, vel, transport.guitarTone);
+            playGuitarNote(freq, when, ringSec, Math.min(1, (ev.vel || baseVel) * swingAccent), transport.guitarTone);
           }
           if (transport.onStep) transport.onStep({ beat: beatPos, midi: ev.midi, chan: ev.chan || 'guitar', time: when, string: ev.string, fret: ev.fret });
         }
@@ -2025,11 +2072,20 @@ window.SA = window.SA || {};
     var now = performance.now();
     tapTimes.push(now);
     if (tapTimes.length > 6) tapTimes.shift();
-    /* keep taps within 2.5s of each other */
-    tapTimes = tapTimes.filter(function (t, i) { return i === 0 || now - t < 2500; });
+    /* Keep only taps that follow the previous KEPT tap within 2.5s. The old
+     * filter (`i === 0 || now - t < 2500`) always retained the oldest tap and
+     * compared every tap against the current one, so a long pause mid-tapping
+     * dragged the average toward the stale tap (e.g. taps 0s/1s/6s yielded
+     * 10 BPM instead of restarting). A gap > 2.5s now resets the sequence. */
+    var kept = [tapTimes[tapTimes.length - 1]];
+    for (var i = tapTimes.length - 2; i >= 0; i--) {
+      if (kept[0] - tapTimes[i] <= 2500) kept.unshift(tapTimes[i]);
+      else break;
+    }
+    tapTimes = kept;
     if (tapTimes.length < 2) return null;
     var sum = 0;
-    for (var i = 1; i < tapTimes.length; i++) sum += tapTimes[i] - tapTimes[i - 1];
+    for (var j = 1; j < tapTimes.length; j++) sum += tapTimes[j] - tapTimes[j - 1];
     var avg = sum / (tapTimes.length - 1);
     return Math.round(Math.min(240, Math.max(40, 60000 / avg)));
   }
@@ -2048,6 +2104,7 @@ window.SA = window.SA || {};
       Object.keys(patch).forEach(function (k) { mixer[name][k] = patch[k]; });
       applyMixer();
     },
+    resetMixer: resetMixer,
     playGuitarNote: playGuitarNote,
     playBassNote: playBassNote,
     playMetroTick: playMetroTick,
@@ -2496,6 +2553,10 @@ window.SA = window.SA || {};
     speedEvery: 2
   };
 
+  /* Deep copy of the factory-default settings — the target of the
+   * per-page "Reset to Defaults" buttons (resetAll). */
+  var DEFAULT_STATE = JSON.parse(JSON.stringify(state));
+
   var guitarBoard = null;
   var bassBoard = null;
   var boardsByTab = {};
@@ -2670,7 +2731,7 @@ window.SA = window.SA || {};
           var bestIdx = 0, bestDist = Infinity;
           pool.forEach(function (p, idx) {
             var d = Math.abs(p.midi - last.midi) + Math.random() * 6;
-            if (d < bestDist) { bestDist = d; best = idx; }
+            if (d < bestDist) { bestDist = d; bestIdx = idx; }
           });
           seq.push(pool.splice(bestIdx, 1)[0]);
         }
@@ -2759,7 +2820,13 @@ window.SA = window.SA || {};
     var ctx = {
       rootPc: rootPc(),
       scalePcs: scalePcSet(),
-      loopBeats: 4 * (bars || 1),
+      /* generateLoop's contract: loopBeats = beats PER BAR (4) and `bars` =
+       * how many bars to generate. Passing 4*bars here made every pattern
+       * treat the whole loop as one over-long bar — the `root` pattern then
+       * only covered the first 4 beats and left the rest of a multi-bar
+       * loop silent. */
+      loopBeats: 4,
+      bars: bars || 1,
       subdivision: state.subdivision,
       swing: state.swing,
       swingRatio: state.swingRatio,
@@ -2943,6 +3010,7 @@ window.SA = window.SA || {};
       rebuildBoards();
       refreshShapeSelector('shapeSel');
       refreshShapeSelector('shapeSel2');
+      if (A.transport.running) refreshEvents();
       saveSettings();
     });
     tuneWrap.appendChild(tuneSel);
@@ -3899,6 +3967,12 @@ window.SA = window.SA || {};
     shapeRow.appendChild(spanSel);
     shapeBox.appendChild(shapeRow);
     scalesTop.appendChild(shapeBox);
+    var resetBox = el('div', { class: 'selector-box' });
+    resetBox.appendChild(el('label', { text: 'Reset' }));
+    var resetBtn = el('button', { id: 'resetBtnScales', class: 'btn btn-reset', text: '↺ Reset to Defaults' });
+    resetBtn.addEventListener('click', resetAll);
+    resetBox.appendChild(resetBtn);
+    scalesTop.appendChild(resetBox);
     scales.appendChild(scalesTop);
     scales.appendChild(el('div', { id: 'infoStrip', class: 'info-strip' }));
     scales.appendChild(el('div', { id: 'guitarBoard', class: 'fb-container' }));
@@ -3938,6 +4012,12 @@ window.SA = window.SA || {};
     shapeRow2.appendChild(spanSel2);
     shapeBox2.appendChild(shapeRow2);
     arpsTop.appendChild(shapeBox2);
+    var resetBox2 = el('div', { class: 'selector-box' });
+    resetBox2.appendChild(el('label', { text: 'Reset' }));
+    var resetBtn2 = el('button', { id: 'resetBtnArps', class: 'btn btn-reset', text: '↺ Reset to Defaults' });
+    resetBtn2.addEventListener('click', resetAll);
+    resetBox2.appendChild(resetBtn2);
+    arpsTop.appendChild(resetBox2);
     arps.appendChild(arpsTop);
     arps.appendChild(el('div', { id: 'infoStrip2', class: 'info-strip' }));
     arps.appendChild(el('div', { id: 'guitarBoard2', class: 'fb-container' }));
@@ -3958,6 +4038,12 @@ window.SA = window.SA || {};
       box.appendChild(el('select', { id: o[0] }));
       cycleTop.appendChild(box);
     });
+    var resetBox3 = el('div', { class: 'selector-box' });
+    resetBox3.appendChild(el('label', { text: 'Reset' }));
+    var resetBtn3 = el('button', { id: 'resetBtnCycle', class: 'btn btn-reset', text: '↺ Reset to Defaults' });
+    resetBtn3.addEventListener('click', resetAll);
+    resetBox3.appendChild(resetBtn3);
+    cycleTop.appendChild(resetBox3);
     cycle.appendChild(cycleTop);
 
     var banners = el('div', { class: 'cycle-banners' });
@@ -4014,9 +4100,10 @@ window.SA = window.SA || {};
 
   /* ================= init ================= */
 
-  function init() {
-    loadSettings();
-
+  /* Build (or rebuild) every UI surface from the current state. Used by both
+   * init() and resetAll(); every builder here clears its container or binds
+   * to freshly created elements, so re-running it never duplicates listeners. */
+  function buildAllUI() {
     buildLayout();
     buildStudioBar();
     buildMixerPanel();
@@ -4031,7 +4118,6 @@ window.SA = window.SA || {};
     bindShapeSelector('shapeSel2');
     buildCycleControls();
     buildBandPanel();
-    bindShortcuts();
 
     /* clamp controls for each tab */
     buildClampControls('clampControls');
@@ -4043,11 +4129,7 @@ window.SA = window.SA || {};
     bsec.classList.toggle('hidden', !state.showBassBoard);
     rebuildBoards();
 
-    /* footer version */
-    var footer = $('footerVersion');
-    if (footer) footer.textContent = 'v' + (window.SA_VERSION || '1.0.0') + ' · built ' + (window.SA_BUILDDATE || '');
-
-    /* apply stored mixer-ish transport state */
+    /* apply stored transport state */
     A.transport.bpm = state.bpm;
     A.transport.swing = state.swing;
     A.transport.swingRatio = state.swingRatio;
@@ -4057,6 +4139,36 @@ window.SA = window.SA || {};
     A.transport.metroFeel = state.metroFeel;
     A.transport.guitarTone = state.guitarTone;
     A.transport.bassTone = state.bassTone;
+  }
+
+  /* Reset everything — state, mixer, transport and UI — back to the factory
+   * defaults, on every page. Persisted settings are overwritten with the
+   * defaults so a reload lands in the same state. */
+  function resetAll() {
+    if (A.transport.running) stopPlayback();
+    Object.keys(DEFAULT_STATE).forEach(function (k) {
+      if (k === 'shapeSel') {
+        state.shapeSel = { string: DEFAULT_STATE.shapeSel.string, fret: DEFAULT_STATE.shapeSel.fret };
+      } else {
+        state[k] = DEFAULT_STATE[k];
+      }
+    });
+    A.resetMixer();
+    loopCount = 0;
+    if (activeNoteTimer) { clearTimeout(activeNoteTimer); activeNoteTimer = null; }
+    buildAllUI();
+    saveSettings();
+  }
+
+  function init() {
+    loadSettings();
+
+    buildAllUI();
+    bindShortcuts();
+
+    /* footer version */
+    var footer = $('footerVersion');
+    if (footer) footer.textContent = 'v' + (window.SA_VERSION || '1.0.0') + ' · built ' + (window.SA_BUILDDATE || '');
 
     /* live beat progress updater */
     setInterval(function () {

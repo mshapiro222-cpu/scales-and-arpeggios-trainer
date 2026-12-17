@@ -19,14 +19,26 @@ window.SA = window.SA || {};
   /* ---------- channel definitions ---------- */
   var CHANNELS = ['master', 'guitar', 'bass', 'drone', 'metronome'];
 
+  /* Mixer defaults — single source of truth, also used by resetMixer() */
+  var MIXER_DEFAULTS = { master: 0.9, guitar: 0.85, bass: 0.8, drone: 0.4, metronome: 0.9 };
+
   /* Mixer state: { channel: { vol: 0..1, muted: bool } } */
   var mixer = {
-    master:    { vol: 0.9,  muted: false },
-    guitar:    { vol: 0.85, muted: false },
-    bass:      { vol: 0.8,  muted: false },
-    drone:     { vol: 0.4,  muted: false },
-    metronome: { vol: 0.9,  muted: false }
+    master:    { vol: MIXER_DEFAULTS.master,    muted: false },
+    guitar:    { vol: MIXER_DEFAULTS.guitar,    muted: false },
+    bass:      { vol: MIXER_DEFAULTS.bass,      muted: false },
+    drone:     { vol: MIXER_DEFAULTS.drone,     muted: false },
+    metronome: { vol: MIXER_DEFAULTS.metronome, muted: false }
   };
+
+  function resetMixer() {
+    CHANNELS.forEach(function (name) {
+      if (!mixer[name]) return;
+      mixer[name].vol = MIXER_DEFAULTS[name];
+      mixer[name].muted = false;
+    });
+    applyMixer();
+  }
 
   /* ---------- context / graph ---------- */
 
@@ -451,10 +463,12 @@ window.SA = window.SA || {};
       /* 16ths: delay every odd 16th (the "e" and "a") toward the next
        * even 16th — classic swung-16th shuffle. Even 16ths stay on grid. */
       var grid = beatDur / 4;
-      if (step % 2 === 0) return { t: step * grid, dur: grid * (r * 2 - 1) + grid * (1 - r) };
-      /* odd step: push toward next even slot by (r - 0.5) */
       var push = (r - 0.5) * grid * 2;
-      return { t: step * grid + push, dur: grid * (1 - r) * 2 };
+      /* even step rings until the pushed odd step: grid + push = 2r*grid;
+       * odd step rings until the next even step: grid - push = 2(1-r)*grid.
+       * (The pair always sums to exactly one beat-half, 2*grid.) */
+      if (step % 2 === 0) return { t: step * grid, dur: grid + push };
+      return { t: step * grid + push, dur: grid - push };
     }
     /* triplets & quarters: no swing applied */
     var dur = beatDur / subdivision;
@@ -501,6 +515,11 @@ window.SA = window.SA || {};
     transport.running = true;
     transport._stepIndex = 0;
     transport._loopIndex = 0;
+    /* A fresh play must never reuse the previous run's event cache: settings
+     * (scale / key / shape / tuning / pattern …) may have changed while the
+     * transport was stopped, and the cache is otherwise only regenerated at
+     * loop boundaries — which made Play replay stale notes. */
+    transport._eventsForLoop = null;
     transport._startTime = ctx.currentTime + 0.06;
     transport._nextStepTime = transport._startTime;
     transport._timer = setInterval(schedulerTick, LOOKAHEAD_MS);
@@ -510,6 +529,9 @@ window.SA = window.SA || {};
   function stop() {
     transport.running = false;
     if (transport._timer) { clearInterval(transport._timer); transport._timer = null; }
+    /* the event cache belongs to the run that just ended — drop it so a
+     * later Play (or any reader) can never observe stale notes */
+    transport._eventsForLoop = null;
     stopDroneNodes(false);
   }
 
@@ -556,16 +578,22 @@ window.SA = window.SA || {};
     var sub = transport.subdivision;
     var bd = beatDur();
     var totalSteps = stepsPerBar();
-    var stepInLoop = ((stepIndex % totalSteps) + totalSteps) % totalSteps;
+    /* Count-in: when enabled, the first bar of loop 0 is metronome-only AND
+     * the sequence itself starts at step 0 right after that bar. Shifting the
+     * musical index by the count-in bar keeps multi-bar loops from losing
+     * their first bar to the count-in (which would start the music
+     * mid-sequence). During the count-in bar itself the raw step index is
+     * used so beats 1–4 of the count-in keep their accents. */
+    var countOffset = (transport.countIn && transport._loopIndex === 0) ? sub * 4 : 0;
+    var inCountInBar = stepIndex < countOffset;
+    var musicalIndex = inCountInBar ? stepIndex : stepIndex - countOffset;
+    var stepInLoop = ((musicalIndex % totalSteps) + totalSteps) % totalSteps;
     var stepInBeat = stepInLoop % sub;
     var beatInLoop = Math.floor(stepInLoop / sub);
     var beatPos = beatInLoop + swingStepTime(stepInBeat, sub, 1, transport.swing, transport.swingRatio).t / bd;
 
     var st = swingStepTime(stepInBeat, sub, bd, transport.swing, transport.swingRatio);
     var noteDur = st.dur;
-
-    /* count-in bar: first bar of loop 0 plays metronome only */
-    var inCountInBar = transport.countIn && transport._loopIndex === 0 && stepIndex < sub * 4;
 
     /* --- metronome --- */
     if (transport.metroOn) {
@@ -595,11 +623,15 @@ window.SA = window.SA || {};
            * so the accented off-beat stays distinct without clipping. */
           var baseVel = ev.chan === 'bass' ? 0.72 : 0.78;
           var swingAccent = (transport.swing && sub === 2 && stepInBeat % 2 === 1) ? 1.15 : 1;
-          var vel = Math.min(1, baseVel * swingAccent);
+          /* ring for the longer of: the swing slot (seconds) or the event's
+           * own duration (beats → seconds). Both operands must be in seconds
+           * — comparing noteDur (s) against ev.durBeats (beats) directly made
+           * slow tempos (<60 BPM) double-scale the duration and overlap notes. */
+          var ringSec = Math.max(noteDur, (ev.durBeats || 0.5) * bd) * 0.92;
           if (ev.chan === 'bass') {
-            playBassNote(freq, when, Math.max(noteDur, ev.durBeats || 0.5) * bd * 0.92, Math.min(1, (ev.vel || 0.72) * swingAccent), transport.bassTone);
+            playBassNote(freq, when, ringSec, Math.min(1, (ev.vel || 0.72) * swingAccent), transport.bassTone);
           } else {
-            playGuitarNote(freq, when, Math.max(noteDur, ev.durBeats || 0.5) * bd * 0.92, vel, transport.guitarTone);
+            playGuitarNote(freq, when, ringSec, Math.min(1, (ev.vel || baseVel) * swingAccent), transport.guitarTone);
           }
           if (transport.onStep) transport.onStep({ beat: beatPos, midi: ev.midi, chan: ev.chan || 'guitar', time: when, string: ev.string, fret: ev.fret });
         }
@@ -613,11 +645,20 @@ window.SA = window.SA || {};
     var now = performance.now();
     tapTimes.push(now);
     if (tapTimes.length > 6) tapTimes.shift();
-    /* keep taps within 2.5s of each other */
-    tapTimes = tapTimes.filter(function (t, i) { return i === 0 || now - t < 2500; });
+    /* Keep only taps that follow the previous KEPT tap within 2.5s. The old
+     * filter (`i === 0 || now - t < 2500`) always retained the oldest tap and
+     * compared every tap against the current one, so a long pause mid-tapping
+     * dragged the average toward the stale tap (e.g. taps 0s/1s/6s yielded
+     * 10 BPM instead of restarting). A gap > 2.5s now resets the sequence. */
+    var kept = [tapTimes[tapTimes.length - 1]];
+    for (var i = tapTimes.length - 2; i >= 0; i--) {
+      if (kept[0] - tapTimes[i] <= 2500) kept.unshift(tapTimes[i]);
+      else break;
+    }
+    tapTimes = kept;
     if (tapTimes.length < 2) return null;
     var sum = 0;
-    for (var i = 1; i < tapTimes.length; i++) sum += tapTimes[i] - tapTimes[i - 1];
+    for (var j = 1; j < tapTimes.length; j++) sum += tapTimes[j] - tapTimes[j - 1];
     var avg = sum / (tapTimes.length - 1);
     return Math.round(Math.min(240, Math.max(40, 60000 / avg)));
   }
@@ -636,6 +677,7 @@ window.SA = window.SA || {};
       Object.keys(patch).forEach(function (k) { mixer[name][k] = patch[k]; });
       applyMixer();
     },
+    resetMixer: resetMixer,
     playGuitarNote: playGuitarNote,
     playBassNote: playBassNote,
     playMetroTick: playMetroTick,

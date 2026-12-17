@@ -58,6 +58,10 @@ window.SA = window.SA || {};
     speedEvery: 2
   };
 
+  /* Deep copy of the factory-default settings — the target of the
+   * per-page "Reset to Defaults" buttons (resetAll). */
+  var DEFAULT_STATE = JSON.parse(JSON.stringify(state));
+
   var guitarBoard = null;
   var bassBoard = null;
   var boardsByTab = {};
@@ -232,7 +236,7 @@ window.SA = window.SA || {};
           var bestIdx = 0, bestDist = Infinity;
           pool.forEach(function (p, idx) {
             var d = Math.abs(p.midi - last.midi) + Math.random() * 6;
-            if (d < bestDist) { bestDist = d; best = idx; }
+            if (d < bestDist) { bestDist = d; bestIdx = idx; }
           });
           seq.push(pool.splice(bestIdx, 1)[0]);
         }
@@ -321,7 +325,13 @@ window.SA = window.SA || {};
     var ctx = {
       rootPc: rootPc(),
       scalePcs: scalePcSet(),
-      loopBeats: 4 * (bars || 1),
+      /* generateLoop's contract: loopBeats = beats PER BAR (4) and `bars` =
+       * how many bars to generate. Passing 4*bars here made every pattern
+       * treat the whole loop as one over-long bar — the `root` pattern then
+       * only covered the first 4 beats and left the rest of a multi-bar
+       * loop silent. */
+      loopBeats: 4,
+      bars: bars || 1,
       subdivision: state.subdivision,
       swing: state.swing,
       swingRatio: state.swingRatio,
@@ -505,6 +515,7 @@ window.SA = window.SA || {};
       rebuildBoards();
       refreshShapeSelector('shapeSel');
       refreshShapeSelector('shapeSel2');
+      if (A.transport.running) refreshEvents();
       saveSettings();
     });
     tuneWrap.appendChild(tuneSel);
@@ -1461,6 +1472,12 @@ window.SA = window.SA || {};
     shapeRow.appendChild(spanSel);
     shapeBox.appendChild(shapeRow);
     scalesTop.appendChild(shapeBox);
+    var resetBox = el('div', { class: 'selector-box' });
+    resetBox.appendChild(el('label', { text: 'Reset' }));
+    var resetBtn = el('button', { id: 'resetBtnScales', class: 'btn btn-reset', text: '↺ Reset to Defaults' });
+    resetBtn.addEventListener('click', resetAll);
+    resetBox.appendChild(resetBtn);
+    scalesTop.appendChild(resetBox);
     scales.appendChild(scalesTop);
     scales.appendChild(el('div', { id: 'infoStrip', class: 'info-strip' }));
     scales.appendChild(el('div', { id: 'guitarBoard', class: 'fb-container' }));
@@ -1500,6 +1517,12 @@ window.SA = window.SA || {};
     shapeRow2.appendChild(spanSel2);
     shapeBox2.appendChild(shapeRow2);
     arpsTop.appendChild(shapeBox2);
+    var resetBox2 = el('div', { class: 'selector-box' });
+    resetBox2.appendChild(el('label', { text: 'Reset' }));
+    var resetBtn2 = el('button', { id: 'resetBtnArps', class: 'btn btn-reset', text: '↺ Reset to Defaults' });
+    resetBtn2.addEventListener('click', resetAll);
+    resetBox2.appendChild(resetBtn2);
+    arpsTop.appendChild(resetBox2);
     arps.appendChild(arpsTop);
     arps.appendChild(el('div', { id: 'infoStrip2', class: 'info-strip' }));
     arps.appendChild(el('div', { id: 'guitarBoard2', class: 'fb-container' }));
@@ -1520,6 +1543,12 @@ window.SA = window.SA || {};
       box.appendChild(el('select', { id: o[0] }));
       cycleTop.appendChild(box);
     });
+    var resetBox3 = el('div', { class: 'selector-box' });
+    resetBox3.appendChild(el('label', { text: 'Reset' }));
+    var resetBtn3 = el('button', { id: 'resetBtnCycle', class: 'btn btn-reset', text: '↺ Reset to Defaults' });
+    resetBtn3.addEventListener('click', resetAll);
+    resetBox3.appendChild(resetBtn3);
+    cycleTop.appendChild(resetBox3);
     cycle.appendChild(cycleTop);
 
     var banners = el('div', { class: 'cycle-banners' });
@@ -1576,9 +1605,10 @@ window.SA = window.SA || {};
 
   /* ================= init ================= */
 
-  function init() {
-    loadSettings();
-
+  /* Build (or rebuild) every UI surface from the current state. Used by both
+   * init() and resetAll(); every builder here clears its container or binds
+   * to freshly created elements, so re-running it never duplicates listeners. */
+  function buildAllUI() {
     buildLayout();
     buildStudioBar();
     buildMixerPanel();
@@ -1593,7 +1623,6 @@ window.SA = window.SA || {};
     bindShapeSelector('shapeSel2');
     buildCycleControls();
     buildBandPanel();
-    bindShortcuts();
 
     /* clamp controls for each tab */
     buildClampControls('clampControls');
@@ -1605,11 +1634,7 @@ window.SA = window.SA || {};
     bsec.classList.toggle('hidden', !state.showBassBoard);
     rebuildBoards();
 
-    /* footer version */
-    var footer = $('footerVersion');
-    if (footer) footer.textContent = 'v' + (window.SA_VERSION || '1.0.0') + ' · built ' + (window.SA_BUILDDATE || '');
-
-    /* apply stored mixer-ish transport state */
+    /* apply stored transport state */
     A.transport.bpm = state.bpm;
     A.transport.swing = state.swing;
     A.transport.swingRatio = state.swingRatio;
@@ -1619,6 +1644,36 @@ window.SA = window.SA || {};
     A.transport.metroFeel = state.metroFeel;
     A.transport.guitarTone = state.guitarTone;
     A.transport.bassTone = state.bassTone;
+  }
+
+  /* Reset everything — state, mixer, transport and UI — back to the factory
+   * defaults, on every page. Persisted settings are overwritten with the
+   * defaults so a reload lands in the same state. */
+  function resetAll() {
+    if (A.transport.running) stopPlayback();
+    Object.keys(DEFAULT_STATE).forEach(function (k) {
+      if (k === 'shapeSel') {
+        state.shapeSel = { string: DEFAULT_STATE.shapeSel.string, fret: DEFAULT_STATE.shapeSel.fret };
+      } else {
+        state[k] = DEFAULT_STATE[k];
+      }
+    });
+    A.resetMixer();
+    loopCount = 0;
+    if (activeNoteTimer) { clearTimeout(activeNoteTimer); activeNoteTimer = null; }
+    buildAllUI();
+    saveSettings();
+  }
+
+  function init() {
+    loadSettings();
+
+    buildAllUI();
+    bindShortcuts();
+
+    /* footer version */
+    var footer = $('footerVersion');
+    if (footer) footer.textContent = 'v' + (window.SA_VERSION || '1.0.0') + ' · built ' + (window.SA_BUILDDATE || '');
 
     /* live beat progress updater */
     setInterval(function () {

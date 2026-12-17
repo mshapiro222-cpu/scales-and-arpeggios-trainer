@@ -66,11 +66,18 @@ def bump_version(v, kind):
     return f"{major}.{minor}.{patch}"
 
 
-def archive_previous():
-    """Copy the existing compiled HTML into archive/ before overwriting."""
+def archive_previous(old_version=None):
+    """Copy the existing compiled HTML into archive/ before overwriting.
+
+    old_version: the version the EXISTING OUTPUT was built with. Callers
+    that bump VERSION.txt first must pass the pre-bump version here —
+    reading VERSION.txt afterwards would label the archive with the new
+    version while it contains the old build (observed: a v1.0.3 build
+    archived as "v1.0.4", breaking rollback provenance)."""
     if not os.path.exists(OUTPUT):
         return None
-    old_version = read_version()
+    if old_version is None:
+        old_version = read_version()
     os.makedirs(ARCHIVE, exist_ok=True)
     stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     dest = os.path.join(ARCHIVE, f"Scales_and_Arpeggios_v{old_version}_{stamp}.html")
@@ -117,6 +124,49 @@ def git(*args, check=True):
     return result
 
 
+# Regression suites run against the freshly built HTML (and, where noted,
+# the src/ tree). Order: fast source-level checks first, slow stress tests
+# last. Each suite exits non-zero on any failed check.
+TEST_SUITE = [
+    "tests/smoke_test.js",
+    "tests/probe_spelling.js",
+    "tests/dom_test.js",
+    "tests/pattern_audit.js",
+    "tests/regression_adversarial.js",
+    "tests/exhaustive_shapes_test.js",
+    "tests/bass_wiring_test.js",
+    "tests/persistence_test.js",
+    "tests/random_pattern_test.js",
+    "tests/live_switch_test.js",
+    "tests/scheduler_stress_test.js",
+]
+
+
+def run_tests():
+    """Run the regression suite; returns a list of (suite, last-line) failures."""
+    node = shutil.which("node")
+    if not node:
+        sys.exit("node not found on PATH — cannot run the test suite "
+                 "(use --skip-tests to override)")
+    failures = []
+    for t in TEST_SUITE:
+        path = os.path.join(ROOT, t)
+        if not os.path.exists(path):
+            print(f"  [FAIL] {t}: missing test file")
+            failures.append((t, "missing test file"))
+            continue
+        result = subprocess.run([node, path], cwd=ROOT,
+                                capture_output=True, text=True)
+        lines = (result.stdout or "").strip().splitlines()
+        last = lines[-1] if lines else "(no output)"
+        if result.returncode == 0:
+            print(f"  [PASS] {t}: {last}")
+        else:
+            print(f"  [FAIL] {t}: {last}")
+            failures.append((t, last))
+    return failures
+
+
 def push(version):
     """Archive old HTML (done in build flow), commit and push to main."""
     # Ensure repo initialized with the expected remote.
@@ -148,6 +198,8 @@ def main():
                         help="Bump VERSION.txt before building")
     parser.add_argument("--push", action="store_true",
                         help="Archive old HTML, build, commit and push to GitHub main")
+    parser.add_argument("--skip-tests", action="store_true",
+                        help="Do not run the regression suite after building")
     args = parser.parse_args()
 
     if args.bump:
@@ -156,11 +208,25 @@ def main():
         write_version(new)
         print(f"VERSION.txt: {old} -> {new}")
 
-    archived = archive_previous()
+    archived = archive_previous(old if args.bump else None)
     if archived:
         print(f"Archived previous build -> {os.path.relpath(archived, ROOT)}")
 
     version = build()
+
+    if not args.skip_tests:
+        print(f"Running regression suite ({len(TEST_SUITE)} suites)...")
+        failures = run_tests()
+        if failures:
+            print(f"\nTEST SUITE FAILED ({len(failures)} of {len(TEST_SUITE)} suites):")
+            for t, last in failures:
+                print(f"  - {t}: {last}")
+            sys.exit("Build rejected: fix the failing tests before releasing. "
+                     "The previous build is preserved in archive/. "
+                     "(--skip-tests overrides)")
+        print("Test suite passed.")
+    else:
+        print("Tests skipped (--skip-tests).")
 
     if args.push:
         push(version)
