@@ -80,6 +80,7 @@ build.py         build / archive / version / push script
 tests/
   smoke_test.js    theory + engine unit tests (run with plain node)
   dom_test.js      jsdom integration test of the built HTML (needs jsdom)
+  pattern_audit.js all-pattern sequencing audit (gapless runs, sustains)
 archive/         prior compiled HTML versions (automatic)
 VERSION.txt      semantic version
 ```
@@ -106,6 +107,7 @@ node --check src/bass.js && node --check src/fretboard.js && node --check src/ap
 python build.py
 node tests/smoke_test.js     # theory/engine unit tests (48 checks)
 node tests/dom_test.js       # jsdom integration: UI wiring, sequencer, audio graph (47 checks)
+node tests/pattern_audit.js  # every pattern gapless + sustains (20 checks)
 ```
 
 `dom_test.js` loads the built HTML in jsdom with a stubbed AudioContext and
