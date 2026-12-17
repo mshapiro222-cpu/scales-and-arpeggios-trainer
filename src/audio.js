@@ -25,7 +25,7 @@ window.SA = window.SA || {};
     guitar:    { vol: 0.85, muted: false },
     bass:      { vol: 0.8,  muted: false },
     drone:     { vol: 0.4,  muted: false },
-    metronome: { vol: 0.5,  muted: false }
+    metronome: { vol: 0.9,  muted: false }
   };
 
   /* ---------- context / graph ---------- */
@@ -281,7 +281,7 @@ window.SA = window.SA || {};
         o.frequency.value = accent ? 2200 : 1600;
         var g = ctx.createGain();
         g.gain.setValueAtTime(0.0001, time);
-        g.gain.exponentialRampToValueAtTime(0.5 * vel, time + 0.001);
+        g.gain.exponentialRampToValueAtTime(0.85 * vel, time + 0.001);
         g.gain.exponentialRampToValueAtTime(0.0001, time + 0.05);
         o.connect(g); g.connect(channels.metronome);
         o.start(time); o.stop(time + 0.08);
@@ -294,7 +294,7 @@ window.SA = window.SA || {};
         bp.type = 'bandpass'; bp.frequency.value = 3200; bp.Q.value = 6;
         var g2 = ctx.createGain();
         g2.gain.setValueAtTime(0.0001, time);
-        g2.gain.exponentialRampToValueAtTime(0.6 * vel, time + 0.001);
+        g2.gain.exponentialRampToValueAtTime(0.9 * vel, time + 0.001);
         g2.gain.exponentialRampToValueAtTime(0.0001, time + 0.06);
         n.connect(bp); bp.connect(g2); g2.connect(channels.metronome);
         n.start(time, Math.random()); n.stop(time + 0.1);
@@ -308,7 +308,7 @@ window.SA = window.SA || {};
         var g3 = ctx.createGain();
         var dec = accent ? 0.09 : 0.045;
         g3.gain.setValueAtTime(0.0001, time);
-        g3.gain.exponentialRampToValueAtTime(0.5 * vel, time + 0.001);
+        g3.gain.exponentialRampToValueAtTime(0.85 * vel, time + 0.001);
         g3.gain.exponentialRampToValueAtTime(0.0001, time + dec);
         n2.connect(hp); hp.connect(g3); g3.connect(channels.metronome);
         n2.start(time, Math.random()); n2.stop(time + dec + 0.05);
@@ -320,8 +320,8 @@ window.SA = window.SA || {};
         o2.frequency.value = accent ? 1320 : 880;
         var g4 = ctx.createGain();
         g4.gain.setValueAtTime(0.0001, time);
-        g4.gain.exponentialRampToValueAtTime(0.4 * vel, time + 0.004);
-        g4.gain.setValueAtTime(0.4 * vel, time + 0.05);
+        g4.gain.exponentialRampToValueAtTime(0.7 * vel, time + 0.004);
+        g4.gain.setValueAtTime(0.7 * vel, time + 0.05);
         g4.gain.exponentialRampToValueAtTime(0.0001, time + 0.09);
         o2.connect(g4); g4.connect(channels.metronome);
         o2.start(time); o2.stop(time + 0.12);
@@ -335,7 +335,7 @@ window.SA = window.SA || {};
         o3.frequency.exponentialRampToValueAtTime(accent ? 900 : 640, time + 0.03);
         var g5 = ctx.createGain();
         g5.gain.setValueAtTime(0.0001, time);
-        g5.gain.exponentialRampToValueAtTime(0.65 * vel, time + 0.002);
+        g5.gain.exponentialRampToValueAtTime(0.9 * vel, time + 0.002);
         g5.gain.exponentialRampToValueAtTime(0.0001, time + 0.07);
         o3.connect(g5); g5.connect(channels.metronome);
         o3.start(time); o3.stop(time + 0.1);

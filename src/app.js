@@ -255,20 +255,45 @@ window.SA = window.SA || {};
     return seq;
   }
 
-  /* Build guitar events from a position list. When `steps` (total steps) is
-   * given, notes are spread evenly across the bar(s); otherwise one note per
-   * subdivision step, wrapping into later bars. Returns
-   * [{step, durBeats, midi, chan:'guitar', vel, string, fret}] */
-  function buildGuitarEvents(positions, subdivision, steps) {
+  /* Build guitar events from a position list.
+   * - Default (scales/arpeggios tabs): one note per subdivision step, placed
+   *   on consecutive steps so the rhythm is steady — no gaps in the middle of
+   *   the sequence. If the sequence ends before the loop does, the last note
+   *   rings out across the remaining steps.
+   * - `spread: true` (cycle tab): notes are distributed evenly across `steps`
+   *   so a chord arpeggio fills its bar segment.
+   * Returns [{step, durBeats, midi, chan:'guitar', vel, string, fret}] */
+  function buildGuitarEvents(positions, subdivision, steps, opts) {
     var seq = sequenceForPattern(positions);
     if (!seq.length) return [];
-    /* durBeats: how long one note lasts, in beats. With an explicit step
-     * grid, notes fill the bar evenly so the sequence never overflows. */
-    var durBeats = steps ? steps / seq.length / subdivision : 1 / subdivision;
+    var spread = opts && opts.spread;
     var out = [];
-    for (var i = 0; i < seq.length; i++) {
-      var p = seq[i];
-      var step = steps ? Math.floor(i * steps / seq.length) : i;
+    var n = seq.length;
+    var i, p, step, durBeats;
+    if (spread && steps) {
+      durBeats = steps / n / subdivision;
+      for (i = 0; i < n; i++) {
+        p = seq[i];
+        out.push({
+          step: Math.floor(i * steps / n),
+          durBeats: durBeats,
+          midi: p.midi,
+          chan: 'guitar',
+          vel: 0.85,
+          string: p.string,
+          fret: p.fret
+        });
+      }
+      return out;
+    }
+    /* consecutive placement: step i -> i */
+    for (i = 0; i < n; i++) {
+      p = seq[i];
+      step = steps && steps < n ? i % steps : i; /* safety wrap (never hit in practice) */
+      durBeats = 1 / subdivision;
+      if (steps && i === n - 1 && steps > n) {
+        durBeats = (steps - i) / subdivision; /* last note fills the tail */
+      }
       out.push({
         step: step,
         durBeats: durBeats,
@@ -332,7 +357,7 @@ window.SA = window.SA || {};
         chord.semis.forEach(function (s) { pcs[(chord.rootPc + s) % 12] = true; });
         var pos = T.pickPositions(state.tuning, pcs, state.minFret, state.maxFret, true);
         var segSteps = barsPerChord * stepsPerBarNow();
-        var barEvents = buildGuitarEvents(pos, sub, segSteps);
+        var barEvents = buildGuitarEvents(pos, sub, segSteps, { spread: true });
         var segOffset = ci * barsPerChord * stepsPerBarNow();
         barEvents.forEach(function (ev) {
           ev.step += segOffset;

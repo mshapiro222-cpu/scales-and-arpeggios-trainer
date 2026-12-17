@@ -163,13 +163,15 @@ window.SA = window.SA || {};
       }
     }
 
-    /* strings */
+    /* strings — drawn highest pitch on top (standard tab orientation):
+     * string index 0 (low E) sits at the BOTTOM row. */
     for (var i = 0; i < this.strings.length; i++) {
-      var y = this.padTop + i * this.stringGap;
+      var y = this.stringY(i);
       svg.appendChild(el('line', {
         x1: this.labelW - 6, y1: y, x2: this.labelW + (this.fretCount + 1) * this.cellW, y2: y,
         stroke: i % 2 === 0 ? '#8a7a68' : '#a89880',
-        'stroke-width': 1 + i * 0.35
+        /* low strings (bottom rows) are physically thicker */
+        'stroke-width': 1 + (this.strings.length - 1 - i) * 0.35
       }));
       /* open-string label */
       var lbl = el('text', {
@@ -184,7 +186,7 @@ window.SA = window.SA || {};
       for (var fret = 0; fret <= this.fretCount; fret++) {
         (function (board, string, fret) {
           var cx = board.cellX(fret);
-          var cy = board.padTop + string * board.stringGap;
+          var cy = board.stringY(string);
           /* invisible hit area */
           var hit = el('rect', {
             x: cx - board.cellW / 2, y: cy - board.stringGap / 2,
@@ -215,6 +217,13 @@ window.SA = window.SA || {};
   Board.prototype.cellX = function (fret) {
     if (fret === 0) return this.labelW - 14; /* open strings sit left of the nut */
     return this.labelW + (fret - 0.5) * this.cellW;
+  };
+
+  /* Vertical position of logical string `i` (0 = lowest pitch).
+   * Highest-pitch string is drawn at the TOP, lowest at the BOTTOM —
+   * standard guitar/bass tab orientation. */
+  Board.prototype.stringY = function (i) {
+    return this.padTop + (this.strings.length - 1 - i) * this.stringGap;
   };
 
   /* Full refresh from state */

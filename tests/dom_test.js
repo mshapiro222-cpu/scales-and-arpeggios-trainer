@@ -125,6 +125,25 @@ setTimeout(() => {
     const gBoard2 = d.getElementById('guitarBoard2');
     check('arpeggios fretboard rendered', !!(gBoard2 && gBoard2.querySelector('svg')));
 
+    /* --- regression: strings drawn highest-pitch on top (standard tab
+     *     orientation): top row = high e, bottom row = low E --- */
+    const stringLabels = [...gBoard.querySelectorAll('.fb-stringlabel')]
+      .map(t => ({ text: t.textContent, y: +t.getAttribute('y') }))
+      .sort((a, b) => a.y - b.y);
+    const labelOrder = stringLabels.map(l => l.text).join('');
+    check('strings: high e on top, low E on bottom', labelOrder === 'eBGDAE', labelOrder);
+    /* note dots must sit on the flipped rows too */
+    const dot = gBoard.querySelector('.fb-note[data-string="5"][data-fret="5"] circle.fb-dot');
+    const lowDot = gBoard.querySelector('.fb-note[data-string="0"][data-fret="5"] circle.fb-dot');
+    check('note dots follow flipped string rows',
+      dot && lowDot && +dot.getAttribute('cy') < +lowDot.getAttribute('cy'),
+      { highStringCy: dot && dot.getAttribute('cy'), lowStringCy: lowDot && lowDot.getAttribute('cy') });
+
+    /* --- regression: metronome channel is loud enough vs the guitar --- */
+    const mix = w.SA.Audio.getMixer ? w.SA.Audio.getMixer() : null;
+    check('metronome channel default is prominent (>= 0.8)',
+      mix && mix.metronome.vol >= 0.8, mix ? mix.metronome.vol : -1);
+
     /* --- info strip populated --- */
     const info = d.getElementById('infoStrip');
     check('info strip exists', !!info);
@@ -221,7 +240,35 @@ setTimeout(() => {
             const totalSteps = w.SA.Audio.transport.loopBeats * w.SA.Audio.transport.subdivision;
             check('shape events fit the loop grid', evs.every(e => e.step >= 0 && e.step < totalSteps),
               { maxStep: Math.max(...evs.map(e => e.step)), totalSteps });
-          }
+            }
+
+            /* --- regression: the default 8th-note run must have NO pause
+             *     after every few notes — notes sit on consecutive steps and
+             *     the last note rings out across the loop tail --- */
+            if (patSelForDrill) {
+              patSelForDrill.value = 'up';
+              patSelForDrill.dispatchEvent(new w.Event('change', { bubbles: true }));
+            }
+            const upEvs = w.SA.Audio.transport.getEvents ? w.SA.Audio.transport.getEvents(0) : null;
+            const gEvs = (upEvs || []).filter(e => e.chan === 'guitar');
+            check('up pattern generates guitar events', gEvs.length > 0, gEvs.length);
+            if (gEvs.length) {
+              const gSteps = gEvs.map(e => e.step).sort((a, b) => a - b);
+              let internalGap = false;
+              for (let i = 1; i < gSteps.length; i++) {
+                if (gSteps[i] !== gSteps[i - 1] + 1) internalGap = true;
+              }
+              check('8th-note run: consecutive steps, no mid-sequence pause',
+                gSteps[0] === 0 && !internalGap, gSteps.join(','));
+              const sub = w.SA.Audio.transport.subdivision;
+              const loopSteps = w.SA.Audio.transport.loopBeats * sub;
+              const lastEv = gEvs[gEvs.length - 1];
+              /* last note sustains over the remaining loop steps */
+              const expectedDur = (loopSteps - gSteps.length + 1) / sub;
+              check('last note fills the loop tail (no trailing silence)',
+                Math.abs(lastEv.durBeats - expectedDur) < 0.001,
+                { durBeats: lastEv.durBeats, expectedDur });
+            }
 
           const ctx = w.__audioCtxs[0];
           check('audio context created', !!ctx);

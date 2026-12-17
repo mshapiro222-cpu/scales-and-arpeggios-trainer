@@ -462,7 +462,7 @@ footer {
 
 <script>
 window.SA_VERSION = "1.0.1";
-window.SA_BUILDDATE = "2026-12-17 08:30";
+window.SA_BUILDDATE = "2026-12-17 14:53";
 </script>
 <script>
 /* ============================================================
@@ -1437,7 +1437,7 @@ window.SA = window.SA || {};
     guitar:    { vol: 0.85, muted: false },
     bass:      { vol: 0.8,  muted: false },
     drone:     { vol: 0.4,  muted: false },
-    metronome: { vol: 0.5,  muted: false }
+    metronome: { vol: 0.9,  muted: false }
   };
 
   /* ---------- context / graph ---------- */
@@ -1693,7 +1693,7 @@ window.SA = window.SA || {};
         o.frequency.value = accent ? 2200 : 1600;
         var g = ctx.createGain();
         g.gain.setValueAtTime(0.0001, time);
-        g.gain.exponentialRampToValueAtTime(0.5 * vel, time + 0.001);
+        g.gain.exponentialRampToValueAtTime(0.85 * vel, time + 0.001);
         g.gain.exponentialRampToValueAtTime(0.0001, time + 0.05);
         o.connect(g); g.connect(channels.metronome);
         o.start(time); o.stop(time + 0.08);
@@ -1706,7 +1706,7 @@ window.SA = window.SA || {};
         bp.type = 'bandpass'; bp.frequency.value = 3200; bp.Q.value = 6;
         var g2 = ctx.createGain();
         g2.gain.setValueAtTime(0.0001, time);
-        g2.gain.exponentialRampToValueAtTime(0.6 * vel, time + 0.001);
+        g2.gain.exponentialRampToValueAtTime(0.9 * vel, time + 0.001);
         g2.gain.exponentialRampToValueAtTime(0.0001, time + 0.06);
         n.connect(bp); bp.connect(g2); g2.connect(channels.metronome);
         n.start(time, Math.random()); n.stop(time + 0.1);
@@ -1720,7 +1720,7 @@ window.SA = window.SA || {};
         var g3 = ctx.createGain();
         var dec = accent ? 0.09 : 0.045;
         g3.gain.setValueAtTime(0.0001, time);
-        g3.gain.exponentialRampToValueAtTime(0.5 * vel, time + 0.001);
+        g3.gain.exponentialRampToValueAtTime(0.85 * vel, time + 0.001);
         g3.gain.exponentialRampToValueAtTime(0.0001, time + dec);
         n2.connect(hp); hp.connect(g3); g3.connect(channels.metronome);
         n2.start(time, Math.random()); n2.stop(time + dec + 0.05);
@@ -1732,8 +1732,8 @@ window.SA = window.SA || {};
         o2.frequency.value = accent ? 1320 : 880;
         var g4 = ctx.createGain();
         g4.gain.setValueAtTime(0.0001, time);
-        g4.gain.exponentialRampToValueAtTime(0.4 * vel, time + 0.004);
-        g4.gain.setValueAtTime(0.4 * vel, time + 0.05);
+        g4.gain.exponentialRampToValueAtTime(0.7 * vel, time + 0.004);
+        g4.gain.setValueAtTime(0.7 * vel, time + 0.05);
         g4.gain.exponentialRampToValueAtTime(0.0001, time + 0.09);
         o2.connect(g4); g4.connect(channels.metronome);
         o2.start(time); o2.stop(time + 0.12);
@@ -1747,7 +1747,7 @@ window.SA = window.SA || {};
         o3.frequency.exponentialRampToValueAtTime(accent ? 900 : 640, time + 0.03);
         var g5 = ctx.createGain();
         g5.gain.setValueAtTime(0.0001, time);
-        g5.gain.exponentialRampToValueAtTime(0.65 * vel, time + 0.002);
+        g5.gain.exponentialRampToValueAtTime(0.9 * vel, time + 0.002);
         g5.gain.exponentialRampToValueAtTime(0.0001, time + 0.07);
         o3.connect(g5); g5.connect(channels.metronome);
         o3.start(time); o3.stop(time + 0.1);
@@ -2222,13 +2222,15 @@ window.SA = window.SA || {};
       }
     }
 
-    /* strings */
+    /* strings — drawn highest pitch on top (standard tab orientation):
+     * string index 0 (low E) sits at the BOTTOM row. */
     for (var i = 0; i < this.strings.length; i++) {
-      var y = this.padTop + i * this.stringGap;
+      var y = this.stringY(i);
       svg.appendChild(el('line', {
         x1: this.labelW - 6, y1: y, x2: this.labelW + (this.fretCount + 1) * this.cellW, y2: y,
         stroke: i % 2 === 0 ? '#8a7a68' : '#a89880',
-        'stroke-width': 1 + i * 0.35
+        /* low strings (bottom rows) are physically thicker */
+        'stroke-width': 1 + (this.strings.length - 1 - i) * 0.35
       }));
       /* open-string label */
       var lbl = el('text', {
@@ -2243,7 +2245,7 @@ window.SA = window.SA || {};
       for (var fret = 0; fret <= this.fretCount; fret++) {
         (function (board, string, fret) {
           var cx = board.cellX(fret);
-          var cy = board.padTop + string * board.stringGap;
+          var cy = board.stringY(string);
           /* invisible hit area */
           var hit = el('rect', {
             x: cx - board.cellW / 2, y: cy - board.stringGap / 2,
@@ -2274,6 +2276,13 @@ window.SA = window.SA || {};
   Board.prototype.cellX = function (fret) {
     if (fret === 0) return this.labelW - 14; /* open strings sit left of the nut */
     return this.labelW + (fret - 0.5) * this.cellW;
+  };
+
+  /* Vertical position of logical string `i` (0 = lowest pitch).
+   * Highest-pitch string is drawn at the TOP, lowest at the BOTTOM —
+   * standard guitar/bass tab orientation. */
+  Board.prototype.stringY = function (i) {
+    return this.padTop + (this.strings.length - 1 - i) * this.stringGap;
   };
 
   /* Full refresh from state */
@@ -2677,20 +2686,45 @@ window.SA = window.SA || {};
     return seq;
   }
 
-  /* Build guitar events from a position list. When `steps` (total steps) is
-   * given, notes are spread evenly across the bar(s); otherwise one note per
-   * subdivision step, wrapping into later bars. Returns
-   * [{step, durBeats, midi, chan:'guitar', vel, string, fret}] */
-  function buildGuitarEvents(positions, subdivision, steps) {
+  /* Build guitar events from a position list.
+   * - Default (scales/arpeggios tabs): one note per subdivision step, placed
+   *   on consecutive steps so the rhythm is steady — no gaps in the middle of
+   *   the sequence. If the sequence ends before the loop does, the last note
+   *   rings out across the remaining steps.
+   * - `spread: true` (cycle tab): notes are distributed evenly across `steps`
+   *   so a chord arpeggio fills its bar segment.
+   * Returns [{step, durBeats, midi, chan:'guitar', vel, string, fret}] */
+  function buildGuitarEvents(positions, subdivision, steps, opts) {
     var seq = sequenceForPattern(positions);
     if (!seq.length) return [];
-    /* durBeats: how long one note lasts, in beats. With an explicit step
-     * grid, notes fill the bar evenly so the sequence never overflows. */
-    var durBeats = steps ? steps / seq.length / subdivision : 1 / subdivision;
+    var spread = opts && opts.spread;
     var out = [];
-    for (var i = 0; i < seq.length; i++) {
-      var p = seq[i];
-      var step = steps ? Math.floor(i * steps / seq.length) : i;
+    var n = seq.length;
+    var i, p, step, durBeats;
+    if (spread && steps) {
+      durBeats = steps / n / subdivision;
+      for (i = 0; i < n; i++) {
+        p = seq[i];
+        out.push({
+          step: Math.floor(i * steps / n),
+          durBeats: durBeats,
+          midi: p.midi,
+          chan: 'guitar',
+          vel: 0.85,
+          string: p.string,
+          fret: p.fret
+        });
+      }
+      return out;
+    }
+    /* consecutive placement: step i -> i */
+    for (i = 0; i < n; i++) {
+      p = seq[i];
+      step = steps && steps < n ? i % steps : i; /* safety wrap (never hit in practice) */
+      durBeats = 1 / subdivision;
+      if (steps && i === n - 1 && steps > n) {
+        durBeats = (steps - i) / subdivision; /* last note fills the tail */
+      }
       out.push({
         step: step,
         durBeats: durBeats,
@@ -2754,7 +2788,7 @@ window.SA = window.SA || {};
         chord.semis.forEach(function (s) { pcs[(chord.rootPc + s) % 12] = true; });
         var pos = T.pickPositions(state.tuning, pcs, state.minFret, state.maxFret, true);
         var segSteps = barsPerChord * stepsPerBarNow();
-        var barEvents = buildGuitarEvents(pos, sub, segSteps);
+        var barEvents = buildGuitarEvents(pos, sub, segSteps, { spread: true });
         var segOffset = ci * barsPerChord * stepsPerBarNow();
         barEvents.forEach(function (ev) {
           ev.step += segOffset;
