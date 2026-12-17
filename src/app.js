@@ -1,0 +1,1412 @@
+/* ============================================================
+ * Ultimate Guitar Scale & Arpeggio Practice Studio
+ * app.js — state, UI bindings, playback sequencer,
+ *          diatonic arpeggio cycle engine, keyboard shortcuts,
+ *          localStorage persistence
+ * ============================================================ */
+window.SA = window.SA || {};
+
+(function (SA) {
+  'use strict';
+
+  var T = SA.Theory;
+  var A = SA.Audio;
+  var B = SA.Bass;
+  var F = SA.Fretboard;
+
+  /* ================= state ================= */
+
+  var state = {
+    key: 'C',
+    spelling: 'auto',            /* auto | sharp | flat */
+    tuning: 'standard',
+    tab: 'scales',
+    scaleId: 'ionian',
+    arpId: 'maj7',
+    pattern: 'up',               /* up | down | updown | three | four | random */
+    minFret: 0,
+    maxFret: 22,
+    hideOutside: false,
+    labelMode: 'notes',
+    bpm: 100,
+    swing: false,
+    swingRatio: 2 / 3,
+    subdivision: 2,              /* 1=quarter 2=8th 3=triplet 4=16th */
+    countIn: false,
+    guitarTone: 'clean',
+    bassOn: false,
+    bassPattern: 'root',
+    bassTone: 'finger',
+    droneOn: false,
+    droneVoicing: 'root',
+    metroOn: true,
+    metroTone: 'wood',
+    metroFeel: 'all',
+    showBassBoard: false,
+    /* diatonic cycle */
+    cycleHarmony: 'major',
+    cycleDepth: '7ths',
+    cycleOrder: 'asc',
+    cycleBars: 1,
+    /* speed trainer */
+    speedOn: false,
+    speedStep: 2,
+    speedEvery: 2
+  };
+
+  var guitarBoard = null;
+  var bassBoard = null;
+  var boardsByTab = {};
+  var activeNoteTimer = null;
+  var loopCount = 0;
+
+  /* ================= persistence ================= */
+
+  var LS_KEY = 'sa_studio_settings_v1';
+
+  function saveSettings() {
+    try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch (e) {}
+  }
+
+  function loadSettings() {
+    try {
+      var raw = localStorage.getItem(LS_KEY);
+      if (!raw) return;
+      var saved = JSON.parse(raw);
+      Object.keys(saved).forEach(function (k) {
+        if (k in state) state[k] = saved[k];
+      });
+    } catch (e) {}
+  }
+
+  /* ================= helpers ================= */
+
+  function $(id) { return document.getElementById(id); }
+
+  function el(tag, attrs, children) {
+    var node = document.createElement(tag);
+    if (attrs) Object.keys(attrs).forEach(function (k) {
+      if (k === 'class') node.className = attrs[k];
+      else if (k === 'text') node.textContent = attrs[k];
+      else node.setAttribute(k, attrs[k]);
+    });
+    if (children) children.forEach(function (c) { node.appendChild(c); });
+    return node;
+  }
+
+  function currentScale() { return T.SCALE_BY_ID[state.scaleId]; }
+  function currentArp() { return T.ARP_BY_ID[state.arpId]; }
+  function rootPc() { return T.KEY_BY_ID[state.key].rootPc; }
+
+  function activePcMap() {
+    /* pc -> interval label, for the active scale or arpeggio */
+    var map = {};
+    var r = rootPc();
+    if (state.tab === 'arpeggios') {
+      var arp = currentArp();
+      arp.semis.forEach(function (s, i) { map[(r + s) % 12] = arp.tones[i]; });
+    } else {
+      var sc = currentScale();
+      sc.semis.forEach(function (s) {
+        map[(r + s) % 12] = F.intervalLabelForSemi(s);
+      });
+    }
+    return map;
+  }
+
+  function pcNameMap() {
+    var names = T.chromaticNames(state.key, state.spelling);
+    var map = {};
+    var r = rootPc();
+    for (var i = 0; i < 12; i++) map[(r + i) % 12] = names[i];
+    return map;
+  }
+
+  /* ================= note sequence generation ================= */
+
+  /* Returns array of positions [{string,fret,pc,midi}] for the active
+   * scale/arpeggio within the fret window, ordered for smooth playing. */
+  function currentPositions() {
+    var r = rootPc();
+    var pcs = {};
+    var semis;
+    if (state.tab === 'arpeggios') {
+      semis = currentArp().semis;
+    } else {
+      semis = currentScale().semis;
+    }
+    semis.forEach(function (s) { pcs[(r + s) % 12] = true; });
+    return T.pickPositions(state.tuning, pcs, state.minFret, state.maxFret, true);
+  }
+
+  /* Build one bar of guitar events from a position list + pattern.
+   * Returns [{step, durBeats, midi, chan:'guitar', vel, string, fret}] */
+  function buildGuitarBar(positions, subdivision) {
+    if (!positions.length) return [];
+    var n = positions.length;
+    var seq = [];
+    var i;
+    switch (state.pattern) {
+      case 'down':
+        for (i = n - 1; i >= 0; i--) seq.push(positions[i]);
+        break;
+      case 'updown':
+        for (i = 0; i < n; i++) seq.push(positions[i]);
+        for (i = n - 2; i >= 1; i--) seq.push(positions[i]);
+        break;
+      case 'three': {
+        /* 3-note sequences: 1-2-3, 2-3-4, ... up then back down */
+        if (n < 3) { for (i = 0; i < n; i++) seq.push(positions[i]); break; }
+        var ups = [];
+        for (i = 0; i <= n - 3; i++) ups.push(i);
+        for (i = 0; i < ups.length; i++) {
+          seq.push(positions[ups[i]], positions[ups[i] + 1], positions[ups[i] + 2]);
+        }
+        for (i = ups.length - 2; i >= 0; i--) {
+          seq.push(positions[i + 2], positions[i + 1], positions[i]);
+        }
+        break;
+      }
+      case 'four': {
+        if (n < 4) { for (i = 0; i < n; i++) seq.push(positions[i]); break; }
+        var ups4 = [];
+        for (i = 0; i <= n - 4; i++) ups4.push(i);
+        for (i = 0; i < ups4.length; i++) {
+          seq.push(positions[ups4[i]], positions[ups4[i] + 1], positions[ups4[i] + 2], positions[ups4[i] + 3]);
+        }
+        for (i = ups4.length - 2; i >= 0; i--) {
+          seq.push(positions[i + 3], positions[i + 2], positions[i + 1], positions[i]);
+        }
+        break;
+      }
+      case 'random': {
+        /* random walk: pick nearest unplayed-ish neighbour randomly */
+        var pool = positions.slice();
+        seq.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]);
+        while (pool.length) {
+          var last = seq[seq.length - 1];
+          var bestIdx = 0, bestDist = Infinity;
+          pool.forEach(function (p, idx) {
+            var d = Math.abs(p.midi - last.midi) + Math.random() * 6;
+            if (d < bestDist) { bestDist = d; best = idx; }
+          });
+          seq.push(pool.splice(bestIdx, 1)[0]);
+        }
+        break;
+      }
+      case 'up':
+      default:
+        for (i = 0; i < n; i++) seq.push(positions[i]);
+        break;
+    }
+    /* spread across the bar: each note gets one subdivision step */
+    var stepsPerBar = 4 * subdivision;
+    var out = [];
+    for (i = 0; i < seq.length; i++) {
+      var p = seq[i];
+      out.push({
+        step: i % stepsPerBar,
+        durBeats: 1 / subdivision,
+        midi: p.midi,
+        chan: 'guitar',
+        vel: 0.85,
+        string: p.string,
+        fret: p.fret
+      });
+    }
+    return out;
+  }
+
+  /* ================= bass integration ================= */
+
+  function scalePcSet() {
+    var r = rootPc();
+    var set = {};
+    var semis = state.tab === 'arpeggios' ? currentArp().semis : currentScale().semis;
+    semis.forEach(function (s) { set[(r + s) % 12] = true; });
+    return set;
+  }
+
+  function bassBarContext(extra) {
+    var ctx = {
+      rootPc: rootPc(),
+      scalePcs: scalePcSet(),
+      loopBeats: 4,
+      subdivision: state.subdivision,
+      swing: state.swing,
+      swingRatio: state.swingRatio,
+      pattern: state.bassPattern
+    };
+    if (extra) Object.keys(extra).forEach(function (k) { ctx[k] = extra[k]; });
+    return ctx;
+  }
+
+  /* ================= transport event wiring ================= */
+
+  function buildLoopEvents(loopIndex) {
+    var events = [];
+
+    if (state.tab === 'cycle') {
+      /* diatonic cycle: one chord per bar segment */
+      var chords = cycleChordsForLoop(loopIndex);
+      var barsPerChord = state.cycleBars;
+      var sub = state.subdivision;
+
+      chords.forEach(function (chord, ci) {
+        /* guitar: arpeggio of this chord within the window */
+        var pcs = {};
+        chord.semis.forEach(function (s) { pcs[(chord.rootPc + s) % 12] = true; });
+        var pos = T.pickPositions(state.tuning, pcs, state.minFret, state.maxFret, true);
+        var barEvents = buildGuitarBar(pos, sub);
+        var segOffset = ci * barsPerChord * 4 * sub;
+        barEvents.forEach(function (ev) {
+          ev.step += segOffset;
+          ev.chordIndex = ci;
+          events.push(ev);
+        });
+      });
+
+      /* bass follows the chord cycle */
+      if (state.bassOn) {
+        var bassEvents = B.generateLoop({
+          rootPc: rootPc(),
+          scalePcs: scalePcSet(),
+          chords: chords,
+          arpSemis: chords[0].semis,
+          loopBeats: 4,
+          subdivision: sub,
+          swing: state.swing,
+          swingRatio: state.swingRatio,
+          pattern: state.bassPattern,
+          bars: chords.length * barsPerChord,
+          barsPerChord: barsPerChord
+        });
+        bassEvents.forEach(function (ev) { events.push(ev); });
+      }
+      return events;
+    }
+
+    /* scales / arpeggios: 1-bar loop */
+    var positions = currentPositions();
+    var gEvents = buildGuitarBar(positions, state.subdivision);
+    gEvents.forEach(function (ev) { events.push(ev); });
+
+    if (state.bassOn) {
+      var extra = { arpSemis: state.tab === 'arpeggios' ? currentArp().semis : null };
+      var bEvents = B.generateLoop(bassBarContext(extra));
+      bEvents.forEach(function (ev) { events.push(ev); });
+    }
+    return events;
+  }
+
+  /* ================= diatonic cycle ================= */
+
+  var CYCLE_ORDERS = {
+    asc:    [0, 1, 2, 3, 4, 5, 6],
+    desc:   [6, 5, 4, 3, 2, 1, 0],
+    circle: [0, 3, 6, 2, 5, 1, 4],   /* I IV VII III VI II V */
+    random: null
+  };
+
+  /* Cache of random orders per loop index so the banner and the sequencer
+   * always agree on what is playing. */
+  var cycleOrderCache = {};
+
+  function cycleChordsForLoop(loopIndex) {
+    var chords = T.diatonicChords(state.key, state.cycleHarmony, state.cycleDepth === 'triads' ? 'triads' : '7ths');
+    if (!chords.length) return chords;
+    var seq;
+    if (state.cycleOrder === 'random') {
+      if (!cycleOrderCache[loopIndex]) {
+        seq = [0, 1, 2, 3, 4, 5, 6];
+        for (var i = seq.length - 1; i > 0; i--) {
+          var j = Math.floor(Math.random() * (i + 1));
+          var tmp = seq[i]; seq[i] = seq[j]; seq[j] = tmp;
+        }
+        cycleOrderCache[loopIndex] = seq;
+      }
+      seq = cycleOrderCache[loopIndex];
+    } else {
+      seq = CYCLE_ORDERS[state.cycleOrder];
+    }
+    return seq.map(function (deg) { return chords[deg]; });
+  }
+
+  function currentCycleChordIndex() {
+    if (!A.transport.running) return 0;
+    var beatPos = transportBeatPosition();
+    var barsPerChord = state.cycleBars;
+    var idx = Math.floor(beatPos / (4 * barsPerChord));
+    return idx % 7;
+  }
+
+  function transportBeatPosition() {
+    var t = A.transport;
+    if (!t.running || !t._startTime) return 0;
+    var ctx = A.ensureContext();
+    var elapsed = ctx.currentTime - t._startTime;
+    var bd = 60 / t.bpm;
+    var beat = elapsed / bd;
+    var total = t.loopBeats;
+    return ((beat % total) + total) % total;
+  }
+
+  /* ================= UI construction ================= */
+
+  function buildStudioBar() {
+    var bar = $('studioBar');
+    bar.innerHTML = '';
+
+    /* brand */
+    var brand = el('div', { class: 'brand' });
+    brand.appendChild(el('span', { class: 'brand-title', text: 'Scale & Arpeggio Studio' }));
+    brand.appendChild(el('span', { class: 'version-badge', id: 'versionBadge', text: 'v' + (window.SA_VERSION || '1.0.0') }));
+    bar.appendChild(brand);
+
+    /* key */
+    var keyWrap = el('div', { class: 'ctl' });
+    keyWrap.appendChild(el('label', { text: 'Key' }));
+    var keySel = el('select', { id: 'keySel' });
+    T.KEYS.forEach(function (k) {
+      keySel.appendChild(el('option', { value: k.id, text: k.label }));
+    });
+    keySel.value = state.key;
+    keySel.addEventListener('change', function () { state.key = keySel.value; onTheoryChange(); saveSettings(); });
+    keyWrap.appendChild(keySel);
+    bar.appendChild(keyWrap);
+
+    /* spelling */
+    var spellWrap = el('div', { class: 'ctl' });
+    spellWrap.appendChild(el('label', { text: 'Spelling' }));
+    var spellSel = el('select', { id: 'spellSel' });
+    [['auto', 'Auto'], ['sharp', '♯'], ['flat', '♭']].forEach(function (o) {
+      spellSel.appendChild(el('option', { value: o[0], text: o[1] }));
+    });
+    spellSel.value = state.spelling;
+    spellSel.addEventListener('change', function () { state.spelling = spellSel.value; onTheoryChange(); saveSettings(); });
+    spellWrap.appendChild(spellSel);
+    bar.appendChild(spellWrap);
+
+    /* tuning */
+    var tuneWrap = el('div', { class: 'ctl' });
+    tuneWrap.appendChild(el('label', { text: 'Tuning' }));
+    var tuneSel = el('select', { id: 'tuneSel' });
+    Object.keys(T.TUNINGS).forEach(function (id) {
+      if (id === 'bass') return;
+      tuneSel.appendChild(el('option', { value: id, text: T.TUNINGS[id].label }));
+    });
+    tuneSel.value = state.tuning;
+    tuneSel.addEventListener('change', function () {
+      state.tuning = tuneSel.value;
+      rebuildBoards();
+      saveSettings();
+    });
+    tuneWrap.appendChild(tuneSel);
+    bar.appendChild(tuneWrap);
+
+    /* transport group */
+    var transport = el('div', { class: 'ctl-group' });
+
+    var playBtn = el('button', { id: 'playBtn', class: 'btn btn-play', text: '▶ Play' });
+    playBtn.addEventListener('click', togglePlay);
+    transport.appendChild(playBtn);
+
+    /* BPM */
+    var bpmWrap = el('div', { class: 'ctl bpm-ctl' });
+    bpmWrap.appendChild(el('label', { text: 'BPM' }));
+    var bpmInput = el('input', { type: 'number', id: 'bpmInput', min: '40', max: '240', value: String(state.bpm) });
+    bpmInput.addEventListener('change', function () { setBpm(clampBpm(+bpmInput.value)); });
+    bpmWrap.appendChild(bpmInput);
+    var bpmSlider = el('input', { type: 'range', id: 'bpmSlider', min: '40', max: '240', value: String(state.bpm) });
+    bpmSlider.addEventListener('input', function () { setBpm(clampBpm(+bpmSlider.value)); });
+    bpmWrap.appendChild(bpmSlider);
+    var tapBtn = el('button', { id: 'tapBtn', class: 'btn', text: 'Tap' });
+    tapBtn.addEventListener('click', function () {
+      var bpm = A.tap();
+      if (bpm) setBpm(bpm);
+    });
+    bpmWrap.appendChild(tapBtn);
+    transport.appendChild(bpmWrap);
+
+    /* straight / swing */
+    var feelBtn = el('button', { id: 'feelBtn', class: 'btn btn-feel' });
+    feelBtn.addEventListener('click', toggleFeel);
+    transport.appendChild(feelBtn);
+
+    /* swing ratio */
+    var swingWrap = el('div', { class: 'ctl', id: 'swingWrap' });
+    swingWrap.appendChild(el('label', { text: 'Swing' }));
+    var swingSel = el('select', { id: 'swingSel' });
+    [['0.58', 'Light 58%'], ['0.667', 'Classic 66.7%'], ['0.72', 'Heavy 72%']].forEach(function (o) {
+      swingSel.appendChild(el('option', { value: o[0], text: o[1] }));
+    });
+    swingSel.value = '0.667';
+    swingSel.addEventListener('change', function () {
+      state.swingRatio = parseFloat(swingSel.value);
+      A.transport.swingRatio = state.swingRatio;
+      saveSettings();
+    });
+    swingWrap.appendChild(swingSel);
+    transport.appendChild(swingWrap);
+
+    /* subdivision */
+    var subWrap = el('div', { class: 'ctl' });
+    subWrap.appendChild(el('label', { text: 'Subdivision' }));
+    var subSel = el('select', { id: 'subSel' });
+    [['1', 'Quarter'], ['2', '8th Notes'], ['3', 'Triplets'], ['4', '16th Notes']].forEach(function (o) {
+      subSel.appendChild(el('option', { value: o[0], text: o[1] }));
+    });
+    subSel.value = String(state.subdivision);
+    subSel.addEventListener('change', function () {
+      state.subdivision = +subSel.value;
+      A.transport.subdivision = state.subdivision;
+      if (A.transport.running) refreshEvents();
+      saveSettings();
+    });
+    subWrap.appendChild(subSel);
+    transport.appendChild(subWrap);
+
+    /* count-in */
+    var countWrap = el('label', { class: 'check' });
+    var countCb = el('input', { type: 'checkbox', id: 'countCb' });
+    countCb.checked = state.countIn;
+    countCb.addEventListener('change', function () { state.countIn = countCb.checked; saveSettings(); });
+    countWrap.appendChild(countCb);
+    countWrap.appendChild(document.createTextNode('Count-in'));
+    transport.appendChild(countWrap);
+
+    bar.appendChild(transport);
+
+    /* mixer toggle */
+    var mixerBtn = el('button', { id: 'mixerBtn', class: 'btn', text: 'Mixer ▾' });
+    mixerBtn.addEventListener('click', function () {
+      var panel = $('mixerPanel');
+      panel.classList.toggle('hidden');
+    });
+    bar.appendChild(mixerBtn);
+
+    updateFeelButton();
+    updateSwingVisibility();
+  }
+
+  function clampBpm(v) { return Math.max(40, Math.min(240, Math.round(v || 100))); }
+
+  function setBpm(v) {
+    state.bpm = clampBpm(v);
+    A.transport.bpm = state.bpm;
+    var inp = $('bpmInput'), sl = $('bpmSlider');
+    if (inp) inp.value = String(state.bpm);
+    if (sl) sl.value = String(state.bpm);
+    saveSettings();
+  }
+
+  function toggleFeel() {
+    state.swing = !state.swing;
+    A.transport.swing = state.swing;
+    updateFeelButton();
+    updateSwingVisibility();
+    saveSettings();
+  }
+
+  function updateFeelButton() {
+    var btn = $('feelBtn');
+    if (!btn) return;
+    btn.textContent = state.swing ? 'Swing' : 'Straight';
+    btn.classList.toggle('active', state.swing);
+  }
+
+  function updateSwingVisibility() {
+    var wrap = $('swingWrap');
+    if (wrap) wrap.classList.toggle('hidden', !state.swing);
+  }
+
+  function togglePlay() {
+    if (A.transport.running) {
+      stopPlayback();
+    } else {
+      startPlayback();
+    }
+  }
+
+  /* Total beats of one transport loop for the current tab/settings.
+   * Must be set on the transport BEFORE scheduling starts, because the
+   * scheduler derives its step grid from it. */
+  function computeLoopBeats() {
+    if (state.tab === 'cycle') {
+      return 7 * state.cycleBars * 4;
+    }
+    return 4;
+  }
+
+  function startPlayback() {
+    A.ensureContext();
+    loopCount = 0;
+    A.transport.bpm = state.bpm;
+    A.transport.swing = state.swing;
+    A.transport.swingRatio = state.swingRatio;
+    A.transport.subdivision = state.subdivision;
+    A.transport.countIn = state.countIn;
+    A.transport.metroOn = state.metroOn;
+    A.transport.metroTone = state.metroTone;
+    A.transport.metroFeel = state.metroFeel;
+    A.transport.guitarTone = state.guitarTone;
+    A.transport.bassTone = state.bassTone;
+    A.transport.loopBeats = computeLoopBeats();
+    A.transport.getEvents = buildLoopEvents;
+    A.transport.onLoop = function (idx) {
+      loopCount = idx;
+      if (state.tab === 'cycle') updateCycleBanner(idx);
+      /* speed trainer */
+      if (state.speedOn && idx > 0 && idx % state.speedEvery === 0) {
+        setBpm(state.bpm + state.speedStep);
+      }
+    };
+    A.transport.onStep = function (info) {
+      if (info.chan === 'guitar' && guitarBoard) {
+        guitarBoard.setActive({ string: info.string, fret: info.fret });
+        scheduleNoteClear(guitarBoard);
+      } else if (info.chan === 'bass' && bassBoard && state.showBassBoard) {
+        bassBoard.setActive(bassPositionToBoard(info));
+        scheduleNoteClear(bassBoard);
+      }
+      if (state.tab === 'cycle') updateCycleBannerLive();
+    };
+    if (state.droneOn) A.setDrone(true, rootPc(), state.droneVoicing);
+    A.start();
+    $('playBtn').textContent = '■ Stop';
+    $('playBtn').classList.add('playing');
+  }
+
+  function stopPlayback() {
+    A.stop();
+    A.setDrone(false);
+    if (guitarBoard) guitarBoard.setActive(null);
+    if (bassBoard) bassBoard.setActive(null);
+    $('playBtn').textContent = '▶ Play';
+    $('playBtn').classList.remove('playing');
+  }
+
+  function scheduleNoteClear(board) {
+    if (activeNoteTimer) clearTimeout(activeNoteTimer);
+    activeNoteTimer = setTimeout(function () {
+      if (board) board.setActive(null);
+    }, 220);
+  }
+
+  function bassPositionToBoard(info) {
+    /* convert a bass midi to string/fret on the bass board */
+    var t = T.TUNINGS.bass;
+    for (var s = 0; s < t.midis.length; s++) {
+      for (var f = 0; f <= T.FRETS_BASS; f++) {
+        if (t.midis[s] + f === info.midi) return { string: s, fret: f };
+      }
+    }
+    return null;
+  }
+
+  function refreshEvents() {
+    /* force the running transport to rebuild its event list */
+    if (A.transport.running) {
+      A.transport.loopBeats = computeLoopBeats();
+      A.transport._eventsForLoop = null;
+    }
+  }
+
+  /* ================= mixer panel ================= */
+
+  function buildMixerPanel() {
+    var panel = $('mixerPanel');
+    panel.innerHTML = '';
+    panel.classList.add('hidden');
+    var grid = el('div', { class: 'mixer-grid' });
+    A.CHANNELS.forEach(function (name) {
+      var ch = el('div', { class: 'mixer-ch' });
+      var label = name.charAt(0).toUpperCase() + name.slice(1);
+      ch.appendChild(el('div', { class: 'mixer-label', text: label }));
+      var slider = el('input', {
+        type: 'range', min: '0', max: '100',
+        value: String(Math.round(A.getMixer()[name].vol * 100))
+      });
+      slider.addEventListener('input', function () {
+        A.setChannel(name, { vol: +slider.value / 100 });
+        volLabel.textContent = slider.value + '%';
+      });
+      ch.appendChild(slider);
+      var volLabel = el('span', { class: 'mixer-vol', text: Math.round(A.getMixer()[name].vol * 100) + '%' });
+      ch.appendChild(volLabel);
+      var muteBtn = el('button', { class: 'btn btn-mute', text: A.getMixer()[name].muted ? 'Muted' : 'On' });
+      muteBtn.addEventListener('click', function () {
+        var m = !A.getMixer()[name].muted;
+        A.setChannel(name, { muted: m });
+        muteBtn.textContent = m ? 'Muted' : 'On';
+        muteBtn.classList.toggle('muted', m);
+      });
+      ch.appendChild(muteBtn);
+      grid.appendChild(ch);
+    });
+    panel.appendChild(grid);
+  }
+
+  /* ================= tabs ================= */
+
+  function buildTabs() {
+    var nav = $('tabNav');
+    nav.innerHTML = '';
+    [['scales', 'Scales'], ['arpeggios', 'Arpeggios'], ['cycle', 'Diatonic Cycle']].forEach(function (t) {
+      var btn = el('button', { class: 'tab-btn', text: t[1], 'data-tab': t[0] });
+      btn.addEventListener('click', function () { switchTab(t[0]); });
+      nav.appendChild(btn);
+    });
+    updateTabs();
+  }
+
+  function switchTab(tab) {
+    state.tab = tab;
+    updateTabs();
+    ensureBoardForTab(tab);
+    refreshFretboards();
+    if (tab === 'cycle') updateCycleBanner(0);
+    if (A.transport.running) refreshEvents();
+    saveSettings();
+  }
+
+  function updateTabs() {
+    var btns = document.querySelectorAll('.tab-btn');
+    btns.forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-tab') === state.tab); });
+    ['scales', 'arpeggios', 'cycle'].forEach(function (t) {
+      var sec = $('tab-' + t);
+      if (sec) sec.classList.toggle('hidden', t !== state.tab);
+    });
+  }
+
+  /* ================= selectors (scales / arpeggios) ================= */
+
+  function buildScaleSelector() {
+    var sel = $('scaleSel');
+    sel.innerHTML = '';
+    var groups = {};
+    T.SCALES.forEach(function (s) {
+      if (!groups[s.group]) {
+        var g = document.createElement('optgroup');
+        g.label = s.group;
+        groups[s.group] = g;
+        sel.appendChild(g);
+      }
+      groups[s.group].appendChild(el('option', { value: s.id, text: s.name }));
+    });
+    sel.value = state.scaleId;
+    sel.addEventListener('change', function () { state.scaleId = sel.value; onTheoryChange(); saveSettings(); });
+  }
+
+  function buildArpSelector() {
+    var sel = $('arpSel');
+    sel.innerHTML = '';
+    var groups = {};
+    T.ARPEGIROS.forEach(function (a) {
+      if (!groups[a.group]) {
+        var g = document.createElement('optgroup');
+        g.label = a.group;
+        groups[a.group] = g;
+        sel.appendChild(g);
+      }
+      groups[a.group].appendChild(el('option', { value: a.id, text: a.name }));
+    });
+    sel.value = state.arpId;
+    sel.addEventListener('change', function () { state.arpId = sel.value; onTheoryChange(); saveSettings(); });
+  }
+
+  function buildPatternSelector(containerId) {
+    var sel = $(containerId);
+    sel.innerHTML = '';
+    [['up', 'Ascending'], ['down', 'Descending'], ['updown', 'Up & Down'],
+     ['three', '3-Note Sequences'], ['four', '4-Note Sequences'], ['random', 'Random']].forEach(function (o) {
+      sel.appendChild(el('option', { value: o[0], text: o[1] }));
+    });
+    sel.value = state.pattern;
+    sel.addEventListener('change', function () {
+      state.pattern = sel.value;
+      var other = containerId === 'patternSel' ? 'patternSel2' : 'patternSel';
+      var o = $(other);
+      if (o) o.value = state.pattern;
+      if (A.transport.running) refreshEvents();
+      saveSettings();
+    });
+  }
+
+  /* ================= neck clamp ================= */
+
+  function buildClampControls(containerId) {
+    var box = $(containerId);
+    box.innerHTML = '';
+    var row = el('div', { class: 'clamp-row' });
+    row.appendChild(el('label', { text: 'Neck focus:' }));
+
+    var minSlider = el('input', { type: 'range', min: '0', max: '21', value: String(state.minFret) });
+    var maxSlider = el('input', { type: 'range', min: '1', max: '22', value: String(state.maxFret) });
+    var minLbl = el('span', { class: 'clamp-val', text: String(state.minFret) });
+    var maxLbl = el('span', { class: 'clamp-val', text: String(state.maxFret) });
+
+    minSlider.addEventListener('input', function () {
+      state.minFret = Math.min(+minSlider.value, state.maxFret - 1);
+      minSlider.value = String(state.minFret);
+      minLbl.textContent = String(state.minFret);
+      onClampChange();
+    });
+    maxSlider.addEventListener('input', function () {
+      state.maxFret = Math.max(+maxSlider.value, state.minFret + 1);
+      maxSlider.value = String(state.maxFret);
+      maxLbl.textContent = String(state.maxFret);
+      onClampChange();
+    });
+
+    row.appendChild(el('span', { text: 'Min' }));
+    row.appendChild(minSlider);
+    row.appendChild(minLbl);
+    row.appendChild(el('span', { text: 'Max' }));
+    row.appendChild(maxSlider);
+    row.appendChild(maxLbl);
+    box.appendChild(row);
+
+    var presets = el('div', { class: 'preset-row' });
+    [['Full Neck', 0, 22], ['Open', 0, 4], ['Pos 1', 5, 8], ['Mid', 7, 12], ['High', 12, 17]].forEach(function (p) {
+      var btn = el('button', { class: 'btn btn-sm', text: p[0] });
+      btn.addEventListener('click', function () {
+        state.minFret = p[1]; state.maxFret = p[2];
+        buildClampControls(containerId);
+        onClampChange();
+        saveSettings();
+      });
+      presets.appendChild(btn);
+    });
+    box.appendChild(presets);
+
+    var hideWrap = el('label', { class: 'check' });
+    var hideCb = el('input', { type: 'checkbox' });
+    hideCb.checked = state.hideOutside;
+    hideCb.addEventListener('change', function () {
+      state.hideOutside = hideCb.checked;
+      refreshFretboards();
+      saveSettings();
+    });
+    hideWrap.appendChild(hideCb);
+    hideWrap.appendChild(document.createTextNode('Hide notes outside focus zone'));
+    box.appendChild(hideWrap);
+  }
+
+  function onClampChange() {
+    refreshFretboards();
+    if (A.transport.running) refreshEvents();
+    saveSettings();
+  }
+
+  /* ================= info strip ================= */
+
+  function infoRow(label, value) {
+    var row = el('div', { class: 'info-row' });
+    row.appendChild(el('span', { class: 'info-label', text: label }));
+    row.appendChild(el('span', { class: 'info-value', text: value }));
+    return row;
+  }
+
+  /* ================= diatonic cycle UI ================= */
+
+  function buildCycleControls() {
+    var harmSel = $('cycleHarmonySel');
+    harmSel.innerHTML = '';
+    [['major', 'Major'], ['minor', 'Natural Minor'], ['harmonicMinor', 'Harmonic Minor']].forEach(function (o) {
+      harmSel.appendChild(el('option', { value: o[0], text: o[1] }));
+    });
+    harmSel.value = state.cycleHarmony;
+    harmSel.addEventListener('change', function () { state.cycleHarmony = harmSel.value; onTheoryChange(); saveSettings(); });
+
+    var depthSel = $('cycleDepthSel');
+    depthSel.innerHTML = '';
+    [['7ths', '7th Chords'], ['triads', 'Triads']].forEach(function (o) {
+      depthSel.appendChild(el('option', { value: o[0], text: o[1] }));
+    });
+    depthSel.value = state.cycleDepth;
+    depthSel.addEventListener('change', function () { state.cycleDepth = depthSel.value; onTheoryChange(); saveSettings(); });
+
+    var orderSel = $('cycleOrderSel');
+    orderSel.innerHTML = '';
+    [['asc', 'Ascending (I→II→III→IV→V→VI→VII)'], ['desc', 'Descending'],
+     ['circle', 'Circle of 4ths (I→IV→VII→III→VI→II→V)'], ['random', 'Random']].forEach(function (o) {
+      orderSel.appendChild(el('option', { value: o[0], text: o[1] }));
+    });
+    orderSel.value = state.cycleOrder;
+    orderSel.addEventListener('change', function () { state.cycleOrder = orderSel.value; if (A.transport.running) refreshEvents(); saveSettings(); });
+
+    var barsSel = $('cycleBarsSel');
+    barsSel.innerHTML = '';
+    ['1', '2', '4'].forEach(function (b) { barsSel.appendChild(el('option', { value: b, text: b + ' bar' + (b === '1' ? '' : 's') })); });
+    barsSel.value = String(state.cycleBars);
+    barsSel.addEventListener('change', function () { state.cycleBars = +barsSel.value; if (A.transport.running) refreshEvents(); saveSettings(); });
+  }
+
+  function updateCycleBanner(loopIndex) {
+    var chords = cycleChordsForLoop(loopIndex || 0);
+    var nowEl = $('nowChord'), nextEl = $('nextChord');
+    if (!nowEl || !chords.length) return;
+    var idx = currentCycleChordIndex();
+    setCycleBanner(chords, chords, idx, idx);
+  }
+
+  /* Paint the NOW/UP NEXT cards + progression strip.
+   * `chords` drives the strip; `nextChords` may come from the following
+   * loop when the last chord is currently playing (random order differs). */
+  function setCycleBanner(chords, nextChords, idx, nextIdx) {
+    var nowEl = $('nowChord'), nextEl = $('nextChord');
+    if (!nowEl || !chords.length) return;
+    var now = chords[idx];
+    var next = nextChords[nextIdx];
+    nowEl.innerHTML = '';
+    nowEl.appendChild(el('span', { class: 'banner-label', text: 'NOW PLAYING' }));
+    nowEl.appendChild(el('span', { class: 'banner-chord', text: now.name }));
+    nowEl.appendChild(el('span', { class: 'banner-roman', text: '(' + now.roman + ')' }));
+    nextEl.innerHTML = '';
+    nextEl.appendChild(el('span', { class: 'banner-label', text: 'UP NEXT' }));
+    nextEl.appendChild(el('span', { class: 'banner-chord banner-next', text: next.name }));
+    nextEl.appendChild(el('span', { class: 'banner-roman', text: '(' + next.roman + ')' }));
+    renderProgressionStrip(chords, idx);
+  }
+
+  var _lastBannerLoop = -1;
+  var _lastBannerIdx = -1;
+
+  function updateCycleBannerLive() {
+    var t = A.transport;
+    var bar = $('beatProgress');
+    if (!t.running || !t._startTime) return;
+    var ctx = A.ensureContext();
+    var bd = 60 / t.bpm;
+    var totalBeats = Math.max(1, t.loopBeats || 4);
+    var elapsed = (ctx.currentTime - t._startTime) / bd;
+    if (elapsed < 0) elapsed = 0;
+    var loopIdx = Math.floor(elapsed / totalBeats);
+    var beatInLoop = elapsed - loopIdx * totalBeats;
+    if (bar) bar.style.width = Math.min(100, (beatInLoop / totalBeats) * 100) + '%';
+
+    var barsPerChord = state.cycleBars;
+    var chordSpan = 4 * barsPerChord;
+    var idx = Math.floor(beatInLoop / chordSpan) % 7;
+    var chords = cycleChordsForLoop(loopIdx);
+    if (!chords.length) return;
+
+    if (loopIdx === _lastBannerLoop && idx === _lastBannerIdx) return;
+    _lastBannerLoop = loopIdx;
+    _lastBannerIdx = idx;
+
+    /* if we're on the last chord, look ahead into the next loop's order */
+    var nextChords = chords;
+    var nextIdx = (idx + 1) % chords.length;
+    var lastChordEnd = chordSpan * (idx + 1);
+    if (idx === chords.length - 1 && lastChordEnd > totalBeats - 0.001) {
+      nextChords = cycleChordsForLoop(loopIdx + 1);
+      nextIdx = 0;
+    }
+    setCycleBanner(chords, nextChords, idx, nextIdx);
+  }
+
+  function renderProgressionStrip(chords, activeIdx) {
+    var strip = $('progressionStrip');
+    if (!strip) return;
+    strip.innerHTML = '';
+    chords.forEach(function (c, i) {
+      var chip = el('div', { class: 'prog-chip' + (i === activeIdx ? ' active' : ''), text: c.name });
+      chip.appendChild(el('span', { class: 'prog-roman', text: c.roman }));
+      strip.appendChild(chip);
+    });
+  }
+
+  /* ================= band panel (tones, bass, drone, metro, speed) ================= */
+
+  function buildBandPanel() {
+    var panel = $('bandPanel');
+    panel.innerHTML = '';
+
+    /* guitar tone */
+    panel.appendChild(controlGroup('Guitar Tone', function (g) {
+      var sel = el('select', { id: 'guitarToneSel' });
+      Object.keys(A.GUITAR_TONES).forEach(function (id) {
+        sel.appendChild(el('option', { value: id, text: A.GUITAR_TONES[id] }));
+      });
+      sel.value = state.guitarTone;
+      sel.addEventListener('change', function () { state.guitarTone = sel.value; A.transport.guitarTone = sel.value; saveSettings(); });
+      g.appendChild(sel);
+    }));
+
+    /* label mode */
+    panel.appendChild(controlGroup('Fretboard Labels', function (g) {
+      var btnN = el('button', { class: 'btn btn-sm', text: 'Note Names' });
+      var btnI = el('button', { class: 'btn btn-sm', text: 'Intervals' });
+      function refresh() {
+        btnN.classList.toggle('active', state.labelMode === 'notes');
+        btnI.classList.toggle('active', state.labelMode === 'intervals');
+      }
+      btnN.addEventListener('click', function () { state.labelMode = 'notes'; refresh(); refreshFretboards(); saveSettings(); });
+      btnI.addEventListener('click', function () { state.labelMode = 'intervals'; refresh(); refreshFretboards(); saveSettings(); });
+      g.appendChild(btnN); g.appendChild(btnI);
+      refresh();
+    }));
+
+    /* bass */
+    panel.appendChild(controlGroup('Bass Player', function (g) {
+      var onWrap = el('label', { class: 'check' });
+      var cb = el('input', { type: 'checkbox', id: 'bassCb' });
+      cb.checked = state.bassOn;
+      cb.addEventListener('change', function () { state.bassOn = cb.checked; if (A.transport.running) refreshEvents(); saveSettings(); });
+      onWrap.appendChild(cb); onWrap.appendChild(document.createTextNode('Enable bass'));
+      g.appendChild(onWrap);
+
+      var patSel = el('select', { id: 'bassPatternSel' });
+      Object.keys(B.PATTERNS).forEach(function (id) {
+        patSel.appendChild(el('option', { value: id, text: B.PATTERNS[id] }));
+      });
+      patSel.value = state.bassPattern;
+      patSel.addEventListener('change', function () { state.bassPattern = patSel.value; if (A.transport.running) refreshEvents(); saveSettings(); });
+      g.appendChild(patSel);
+
+      var toneSel = el('select', { id: 'bassToneSel' });
+      Object.keys(A.BASS_TONES).forEach(function (id) {
+        toneSel.appendChild(el('option', { value: id, text: A.BASS_TONES[id] }));
+      });
+      toneSel.value = state.bassTone;
+      toneSel.addEventListener('change', function () { state.bassTone = toneSel.value; A.transport.bassTone = toneSel.value; saveSettings(); });
+      g.appendChild(toneSel);
+    }));
+
+    /* drone */
+    panel.appendChild(controlGroup('Drone', function (g) {
+      var onWrap = el('label', { class: 'check' });
+      var cb = el('input', { type: 'checkbox', id: 'droneCb' });
+      cb.checked = state.droneOn;
+      cb.addEventListener('change', function () {
+        state.droneOn = cb.checked;
+        A.setDrone(state.droneOn, rootPc(), state.droneVoicing);
+        saveSettings();
+      });
+      onWrap.appendChild(cb); onWrap.appendChild(document.createTextNode('Enable drone'));
+      g.appendChild(onWrap);
+
+      var voicingSel = el('select', { id: 'droneVoicingSel' });
+      [['root', 'Root Only'], ['power', 'Root + 5th (Power)'], ['pad', 'Full Chord Pad']].forEach(function (o) {
+        voicingSel.appendChild(el('option', { value: o[0], text: o[1] }));
+      });
+      voicingSel.value = state.droneVoicing;
+      voicingSel.addEventListener('change', function () {
+        state.droneVoicing = voicingSel.value;
+        A.setDrone(state.droneOn, rootPc(), state.droneVoicing);
+        saveSettings();
+      });
+      g.appendChild(voicingSel);
+    }));
+
+    /* metronome */
+    panel.appendChild(controlGroup('Metronome', function (g) {
+      var onWrap = el('label', { class: 'check' });
+      var cb = el('input', { type: 'checkbox', id: 'metroCb' });
+      cb.checked = state.metroOn;
+      cb.addEventListener('change', function () { state.metroOn = cb.checked; A.transport.metroOn = cb.checked; saveSettings(); });
+      onWrap.appendChild(cb); onWrap.appendChild(document.createTextNode('Enable metronome'));
+      g.appendChild(onWrap);
+
+      var toneSel = el('select', { id: 'metroToneSel' });
+      Object.keys(A.METRO_TONES).forEach(function (id) {
+        toneSel.appendChild(el('option', { value: id, text: A.METRO_TONES[id] }));
+      });
+      toneSel.value = state.metroTone;
+      toneSel.addEventListener('change', function () { state.metroTone = toneSel.value; A.transport.metroTone = toneSel.value; saveSettings(); });
+      g.appendChild(toneSel);
+
+      var feelSel = el('select', { id: 'metroFeelSel' });
+      [['all', 'All Beats (Accent 1)'], ['backbeat', '2 & 4 Backbeat']].forEach(function (o) {
+        feelSel.appendChild(el('option', { value: o[0], text: o[1] }));
+      });
+      feelSel.value = state.metroFeel;
+      feelSel.addEventListener('change', function () { state.metroFeel = feelSel.value; A.transport.metroFeel = feelSel.value; saveSettings(); });
+      g.appendChild(feelSel);
+    }));
+
+    /* speed trainer */
+    panel.appendChild(controlGroup('Speed Trainer', function (g) {
+      var onWrap = el('label', { class: 'check' });
+      var cb = el('input', { type: 'checkbox', id: 'speedCb' });
+      cb.checked = state.speedOn;
+      cb.addEventListener('change', function () { state.speedOn = cb.checked; saveSettings(); });
+      onWrap.appendChild(cb); onWrap.appendChild(document.createTextNode('Auto BPM ramp'));
+      g.appendChild(onWrap);
+
+      var stepSel = el('select', { id: 'speedStepSel' });
+      [['2', '+2 BPM'], ['5', '+5 BPM']].forEach(function (o) {
+        stepSel.appendChild(el('option', { value: o[0], text: o[1] }));
+      });
+      stepSel.value = String(state.speedStep);
+      stepSel.addEventListener('change', function () { state.speedStep = +stepSel.value; saveSettings(); });
+      g.appendChild(stepSel);
+
+      var everySel = el('select', { id: 'speedEverySel' });
+      ['1', '2', '4', '8'].forEach(function (n) {
+        everySel.appendChild(el('option', { value: n, text: 'every ' + n + ' loop' + (n === '1' ? '' : 's') }));
+      });
+      everySel.value = String(state.speedEvery);
+      everySel.addEventListener('change', function () { state.speedEvery = +everySel.value; saveSettings(); });
+      g.appendChild(everySel);
+    }));
+
+    /* bass fretboard toggle */
+    panel.appendChild(controlGroup('Bass Fretboard', function (g) {
+      var btn = el('button', { class: 'btn', id: 'bassBoardBtn', text: state.showBassBoard ? 'Hide Bass Fretboard' : 'Show Bass Fretboard' });
+      btn.addEventListener('click', function () {
+        state.showBassBoard = !state.showBassBoard;
+        btn.textContent = state.showBassBoard ? 'Hide Bass Fretboard' : 'Show Bass Fretboard';
+        $('bassBoardSection').classList.toggle('hidden', !state.showBassBoard);
+        saveSettings();
+      });
+      g.appendChild(btn);
+    }));
+  }
+
+  function controlGroup(title, buildFn) {
+    var group = el('div', { class: 'band-group' });
+    group.appendChild(el('div', { class: 'band-title', text: title }));
+    var body = el('div', { class: 'band-body' });
+    buildFn(body);
+    group.appendChild(body);
+    return group;
+  }
+
+  /* ================= fretboards ================= */
+
+  /* Per-tab DOM ids: each tab section owns its own board, legend and info strip. */
+  function tabBoardIds(tab) {
+    return {
+      board:  tab === 'scales' ? 'guitarBoard' : tab === 'arpeggios' ? 'guitarBoard2' : 'guitarBoard3',
+      legend: tab === 'scales' ? 'fbLegend'    : tab === 'arpeggios' ? 'fbLegend2'    : 'fbLegend3',
+      info:   tab === 'scales' ? 'infoStrip'   : tab === 'arpeggios' ? 'infoStrip2'   : 'infoStrip3'
+    };
+  }
+
+  function makeGuitarClickHandler() {
+    return function (string, fret, midi) {
+      A.ensureContext();
+      A.playGuitarNote(T.midiToFreq(midi), A.ensureContext().currentTime, 0.6, 0.9, state.guitarTone);
+      var board = boardsByTab[state.tab];
+      if (board) {
+        board.setActive({ string: string, fret: fret });
+        scheduleNoteClear(board);
+      }
+    };
+  }
+
+  /* Lazily create (or fetch) the guitar board for a tab. */
+  function ensureBoardForTab(tab) {
+    tab = tab || state.tab;
+    if (!boardsByTab[tab]) {
+      var container = $(tabBoardIds(tab).board);
+      if (!container) return null;
+      container.innerHTML = '';
+      boardsByTab[tab] = F.createGuitarBoard(container, {
+        tuning: state.tuning,
+        onFretClick: makeGuitarClickHandler()
+      });
+    }
+    guitarBoard = boardsByTab[tab];
+    return boardsByTab[tab];
+  }
+
+  /* Full rebuild: all three tab boards + the bass board (e.g. after a tuning
+   * change, since boards bake open-string pitches at construction time). */
+  function rebuildBoards() {
+    boardsByTab = {};
+    guitarBoard = null;
+    ensureBoardForTab('scales');
+    ensureBoardForTab('arpeggios');
+    ensureBoardForTab('cycle');
+    guitarBoard = boardsByTab[state.tab] || null;
+    var bc = $('bassBoard');
+    if (bc) {
+      bc.innerHTML = '';
+      bassBoard = F.createBassBoard(bc, {
+        onFretClick: function (string, fret, midi) {
+          A.ensureContext();
+          A.playBassNote(T.midiToFreq(midi), A.ensureContext().currentTime, 0.7, 0.9, state.bassTone);
+          if (bassBoard) {
+            bassBoard.setActive({ string: string, fret: fret });
+            scheduleNoteClear(bassBoard);
+          }
+        }
+      });
+    }
+    refreshFretboards();
+  }
+
+  function refreshFretboards() {
+    var pcs = activePcMap();
+    var names = pcNameMap();
+    var ids = tabBoardIds(state.tab);
+    var board = boardsByTab[state.tab];
+    if (board) {
+      board.setState({
+        activePcs: pcs,
+        pcNames: names,
+        rootPc: rootPc(),
+        labelMode: state.labelMode,
+        minFret: state.minFret,
+        maxFret: state.maxFret,
+        hideOutside: state.hideOutside,
+        tuningId: state.tuning
+      });
+    }
+    if (bassBoard) {
+      bassBoard.setState({
+        activePcs: pcs,
+        pcNames: names,
+        rootPc: rootPc(),
+        labelMode: state.labelMode,
+        minFret: 0,
+        maxFret: T.FRETS_BASS,
+        hideOutside: false
+      });
+    }
+    F.renderLegend($(ids.legend));
+    updateInfoStripForTab(ids.info);
+  }
+
+  function onTheoryChange() {
+    refreshFretboards();
+    A.refreshDroneRoot(rootPc());
+    if (state.tab === 'cycle') updateCycleBanner(0);
+    if (A.transport.running) refreshEvents();
+  }
+
+  /* ================= keyboard shortcuts ================= */
+
+  function bindShortcuts() {
+    document.addEventListener('keydown', function (e) {
+      var tag = (e.target.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'select' || tag === 'textarea') return;
+      switch (e.key) {
+        case ' ':
+          e.preventDefault();
+          togglePlay();
+          break;
+        case 's': case 'S':
+          toggleFeel();
+          break;
+        case 'm': case 'M': {
+          state.metroOn = !state.metroOn;
+          A.transport.metroOn = state.metroOn;
+          var cb = $('metroCb');
+          if (cb) cb.checked = state.metroOn;
+          saveSettings();
+          break;
+        }
+        case 'd': case 'D': {
+          state.droneOn = !state.droneOn;
+          A.setDrone(state.droneOn, rootPc(), state.droneVoicing);
+          var dcb = $('droneCb');
+          if (dcb) dcb.checked = state.droneOn;
+          saveSettings();
+          break;
+        }
+        case 'b': case 'B': {
+          state.bassOn = !state.bassOn;
+          var bcb = $('bassCb');
+          if (bcb) bcb.checked = state.bassOn;
+          if (A.transport.running) refreshEvents();
+          saveSettings();
+          break;
+        }
+        case 'g': case 'G': {
+          var ch = A.getMixer().guitar;
+          A.setChannel('guitar', { muted: !ch.muted });
+          saveSettings();
+          break;
+        }
+        case 'ArrowUp':
+          e.preventDefault();
+          setBpm(state.bpm + 5);
+          break;
+        case 'ArrowDown':
+          e.preventDefault();
+          setBpm(state.bpm - 5);
+          break;
+      }
+    });
+  }
+
+  /* ================= static layout ================= */
+
+  function buildLayout() {
+    var main = $('mainContent');
+    main.innerHTML = '';
+
+    /* --- Scales tab --- */
+    var scales = el('section', { id: 'tab-scales', class: 'tab-section' });
+    var scalesTop = el('div', { class: 'tab-top' });
+    var scaleCtl = el('div', { class: 'selector-box' });
+    scaleCtl.appendChild(el('label', { text: 'Scale' }));
+    scaleCtl.appendChild(el('select', { id: 'scaleSel', class: 'big-select' }));
+    scalesTop.appendChild(scaleCtl);
+    var patternBox = el('div', { class: 'selector-box' });
+    patternBox.appendChild(el('label', { text: 'Pattern' }));
+    patternBox.appendChild(el('select', { id: 'patternSel' }));
+    scalesTop.appendChild(patternBox);
+    scales.appendChild(scalesTop);
+    scales.appendChild(el('div', { id: 'infoStrip', class: 'info-strip' }));
+    scales.appendChild(el('div', { id: 'guitarBoard', class: 'fb-container' }));
+    scales.appendChild(el('div', { id: 'fbLegend', class: 'fb-legend' }));
+    var clampBox1 = el('div', { class: 'clamp-box' });
+    clampBox1.appendChild(el('div', { class: 'clamp-title', text: 'Neck Focus / Fret Range' }));
+    clampBox1.appendChild(el('div', { id: 'clampControls' }));
+    scales.appendChild(clampBox1);
+    main.appendChild(scales);
+
+    /* --- Arpeggios tab --- */
+    var arps = el('section', { id: 'tab-arpeggios', class: 'tab-section hidden' });
+    var arpsTop = el('div', { class: 'tab-top' });
+    var arpCtl = el('div', { class: 'selector-box' });
+    arpCtl.appendChild(el('label', { text: 'Arpeggio' }));
+    arpCtl.appendChild(el('select', { id: 'arpSel', class: 'big-select' }));
+    arpsTop.appendChild(arpCtl);
+    var patternBox2 = el('div', { class: 'selector-box' });
+    patternBox2.appendChild(el('label', { text: 'Pattern' }));
+    patternBox2.appendChild(el('select', { id: 'patternSel2' }));
+    arpsTop.appendChild(patternBox2);
+    arps.appendChild(arpsTop);
+    arps.appendChild(el('div', { id: 'infoStrip2', class: 'info-strip' }));
+    arps.appendChild(el('div', { id: 'guitarBoard2', class: 'fb-container' }));
+    arps.appendChild(el('div', { id: 'fbLegend2', class: 'fb-legend' }));
+    var clampBox2 = el('div', { class: 'clamp-box' });
+    clampBox2.appendChild(el('div', { class: 'clamp-title', text: 'Neck Focus / Fret Range' }));
+    clampBox2.appendChild(el('div', { id: 'clampControls2' }));
+    arps.appendChild(clampBox2);
+    main.appendChild(arps);
+
+    /* --- Diatonic Cycle tab --- */
+    var cycle = el('section', { id: 'tab-cycle', class: 'tab-section hidden' });
+    var cycleTop = el('div', { class: 'tab-top cycle-top' });
+    [['cycleHarmonySel', 'Scale Harmony'], ['cycleDepthSel', 'Chord Depth'],
+     ['cycleOrderSel', 'Progression Order'], ['cycleBarsSel', 'Bars per Chord']].forEach(function (o) {
+      var box = el('div', { class: 'selector-box' });
+      box.appendChild(el('label', { text: o[1] }));
+      box.appendChild(el('select', { id: o[0] }));
+      cycleTop.appendChild(box);
+    });
+    cycle.appendChild(cycleTop);
+
+    var banners = el('div', { class: 'cycle-banners' });
+    banners.appendChild(el('div', { id: 'nowChord', class: 'banner banner-now' }));
+    banners.appendChild(el('div', { id: 'nextChord', class: 'banner banner-next-box' }));
+    cycle.appendChild(banners);
+    var progWrap = el('div', { class: 'beat-progress-wrap' });
+    progWrap.appendChild(el('div', { id: 'beatProgress', class: 'beat-progress' }));
+    cycle.appendChild(progWrap);
+    cycle.appendChild(el('div', { id: 'progressionStrip', class: 'progression-strip' }));
+    cycle.appendChild(el('div', { id: 'infoStrip3', class: 'info-strip' }));
+    cycle.appendChild(el('div', { id: 'guitarBoard3', class: 'fb-container' }));
+    cycle.appendChild(el('div', { id: 'fbLegend3', class: 'fb-legend' }));
+    var clampBox3 = el('div', { class: 'clamp-box' });
+    clampBox3.appendChild(el('div', { class: 'clamp-title', text: 'Neck Focus / Fret Range' }));
+    clampBox3.appendChild(el('div', { id: 'clampControls3' }));
+    cycle.appendChild(clampBox3);
+    main.appendChild(cycle);
+  }
+
+  /* One board instance per tab section, cached in boardsByTab (declared with
+   * the other module state). ensureBoardForTab / rebuildBoards above manage them. */
+
+  function updateInfoStripForTab(infoId) {
+    var strip = $(infoId);
+    if (!strip) return;
+    strip.innerHTML = '';
+    if (state.tab === 'arpeggios') {
+      var arp = currentArp();
+      var notes = T.arpeggioNotes(state.key, state.arpId, state.spelling);
+      strip.appendChild(infoRow('Chord', state.key + ' ' + arp.name));
+      strip.appendChild(infoRow('Formula', T.arpeggioFormula(state.arpId)));
+      strip.appendChild(infoRow('Notes', notes.map(function (n) { return n.name; }).join('  ')));
+    } else if (state.tab === 'scales') {
+      var sc = currentScale();
+      var snotes = T.scaleNotes(state.key, state.scaleId, state.spelling);
+      var rel = T.relatives(state.key);
+      strip.appendChild(infoRow('Scale', state.key + ' ' + sc.name));
+      strip.appendChild(infoRow('Formula', T.scaleFormula(state.scaleId)));
+      strip.appendChild(infoRow('Notes', snotes.map(function (n) { return n.name; }).join('  ')));
+      if (rel) strip.appendChild(infoRow('Relatives', rel.major + ' major / ' + rel.minor + ' minor'));
+    } else {
+      var chords = T.diatonicChords(state.key, state.cycleHarmony, state.cycleDepth === 'triads' ? 'triads' : '7ths');
+      strip.appendChild(infoRow('Walkthrough', state.key + ' ' +
+        (state.cycleHarmony === 'major' ? 'Major' : state.cycleHarmony === 'minor' ? 'Natural Minor' : 'Harmonic Minor') +
+        ' — ' + (state.cycleDepth === 'triads' ? 'Triads' : '7th Chords')));
+      strip.appendChild(infoRow('Progression', chords.map(function (c) { return c.name + ' (' + c.roman + ')'; }).join(' → ')));
+    }
+  }
+
+  /* ================= init ================= */
+
+  function init() {
+    loadSettings();
+
+    buildLayout();
+    buildStudioBar();
+    buildMixerPanel();
+    buildTabs();
+    buildScaleSelector();
+    buildArpSelector();
+    buildPatternSelector('patternSel');
+    buildPatternSelector('patternSel2');
+    buildCycleControls();
+    buildBandPanel();
+    bindShortcuts();
+
+    /* clamp controls for each tab */
+    buildClampControls('clampControls');
+    buildClampControls('clampControls2');
+    buildClampControls('clampControls3');
+
+    /* bass board section visibility + all fretboards (single code path) */
+    var bsec = $('bassBoardSection');
+    bsec.classList.toggle('hidden', !state.showBassBoard);
+    rebuildBoards();
+
+    /* footer version */
+    var footer = $('footerVersion');
+    if (footer) footer.textContent = 'v' + (window.SA_VERSION || '1.0.0') + ' · built ' + (window.SA_BUILDDATE || '');
+
+    /* apply stored mixer-ish transport state */
+    A.transport.bpm = state.bpm;
+    A.transport.swing = state.swing;
+    A.transport.swingRatio = state.swingRatio;
+    A.transport.subdivision = state.subdivision;
+    A.transport.metroOn = state.metroOn;
+    A.transport.metroTone = state.metroTone;
+    A.transport.metroFeel = state.metroFeel;
+    A.transport.guitarTone = state.guitarTone;
+    A.transport.bassTone = state.bassTone;
+
+    /* live beat progress updater */
+    setInterval(function () {
+      if (A.transport.running && state.tab === 'cycle') updateCycleBannerLive();
+    }, 80);
+
+    /* first user gesture unlocks audio */
+    var unlock = function () {
+      A.ensureContext();
+      document.removeEventListener('click', unlock);
+    };
+    document.addEventListener('click', unlock);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+
+  SA.App = {
+    getState: function () { return state; },
+    togglePlay: togglePlay,
+    setBpm: setBpm
+  };
+})(window.SA);

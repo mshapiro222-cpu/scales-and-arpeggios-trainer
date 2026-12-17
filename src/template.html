@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="dark">
+<title>Ultimate Guitar Scale &amp; Arpeggio Practice Studio</title>
+<style>
+/*__CSS__*/
+</style>
+</head>
+<body>
+
+  <!-- Persistent studio bar -->
+  <header id="studioBar" class="studio-bar"></header>
+
+  <!-- Collapsible mixer -->
+  <div id="mixerPanel" class="mixer-panel hidden"></div>
+
+  <!-- Tab navigation -->
+  <nav id="tabNav" class="tab-nav"></nav>
+
+  <!-- Main tabbed content -->
+  <main id="mainContent"></main>
+
+  <!-- Band panel: tones, bass, drone, metronome, speed trainer -->
+  <div id="bandPanel" class="band-panel"></div>
+
+  <!-- Bass fretboard (toggled off by default) -->
+  <div id="bassBoardSection" class="bass-board-section hidden">
+    <div class="clamp-box">
+      <div class="clamp-title">4-String Bass Fretboard</div>
+      <div id="bassBoard" class="fb-container"></div>
+    </div>
+  </div>
+
+  <footer>
+    <div class="shortcuts-hint">
+      <span><kbd>Space</kbd> Play/Stop</span>
+      <span><kbd>S</kbd> Straight/Swing</span>
+      <span><kbd>M</kbd> Metronome</span>
+      <span><kbd>D</kbd> Drone</span>
+      <span><kbd>B</kbd> Bass</span>
+      <span><kbd>G</kbd> Guitar mute</span>
+      <span><kbd>↑</kbd>/<kbd>↓</kbd> ±5 BPM</span>
+    </div>
+    <div id="footerVersion"></div>
+  </footer>
+
+<script>
+window.SA_VERSION = "/*__VERSION__*/";
+window.SA_BUILDDATE = "/*__BUILDDATE__*/";
+</script>
+<script>
+/*__THEORY_JS__*/
+</script>
+<script>
+/*__BASS_JS__*/
+</script>
+<script>
+/*__AUDIO_JS__*/
+</script>
+<script>
+/*__FRETBOARD_JS__*/
+</script>
+<script>
+/*__APP_JS__*/
+</script>
+</body>
+</html>

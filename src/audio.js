@@ -1,0 +1,655 @@
+/* ============================================================
+ * Ultimate Guitar Scale & Arpeggio Practice Studio
+ * audio.js — 100% offline Web Audio engine
+ *   • lookahead scheduler locked to AudioContext.currentTime
+ *   • exact Straight/Swing timing math (8ths + 16ths)
+ *   • guitar synth tones, bass synth tones, drone, metronome
+ *   • per-channel mixer (Master / Guitar / Bass / Drone / Metronome)
+ * ============================================================ */
+window.SA = window.SA || {};
+
+(function (SA) {
+  'use strict';
+
+  var ctx = null;
+  var master = null;            // master gain -> destination
+  var channels = {};            // name -> GainNode
+  var noiseBuffer = null;
+
+  /* ---------- channel definitions ---------- */
+  var CHANNELS = ['master', 'guitar', 'bass', 'drone', 'metronome'];
+
+  /* Mixer state: { channel: { vol: 0..1, muted: bool } } */
+  var mixer = {
+    master:    { vol: 0.9,  muted: false },
+    guitar:    { vol: 0.85, muted: false },
+    bass:      { vol: 0.8,  muted: false },
+    drone:     { vol: 0.4,  muted: false },
+    metronome: { vol: 0.5,  muted: false }
+  };
+
+  /* ---------- context / graph ---------- */
+
+  function ensureContext() {
+    if (!ctx) {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      ctx = new AC();
+      master = ctx.createGain();
+      master.gain.value = mixer.master.muted ? 0 : mixer.master.vol;
+      master.connect(ctx.destination);
+      CHANNELS.forEach(function (name) {
+        if (name === 'master') return;
+        var g = ctx.createGain();
+        g.gain.value = mixer[name].muted ? 0 : mixer[name].vol;
+        g.connect(master);
+        channels[name] = g;
+      });
+      noiseBuffer = makeNoiseBuffer();
+    }
+    if (ctx.state === 'suspended') ctx.resume();
+    return ctx;
+  }
+
+  function makeNoiseBuffer() {
+    var len = Math.floor(ctx.sampleRate * 1.0);
+    var buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    var data = buf.getChannelData(0);
+    for (var i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+    return buf;
+  }
+
+  function applyMixer() {
+    if (!ctx) return;
+    var t = ctx.currentTime;
+    master.gain.setTargetAtTime(mixer.master.muted ? 0 : mixer.master.vol, t, 0.02);
+    CHANNELS.forEach(function (name) {
+      if (name === 'master' || !channels[name]) return;
+      var ch = mixer[name];
+      channels[name].gain.setTargetAtTime(ch.muted ? 0 : ch.vol, t, 0.02);
+    });
+  }
+
+  /* ---------- tone builders ----------
+   * Each returns a function (freq, time, dur, vel) that schedules one note
+   * into the given channel. All synthesis is generated live — no samples. */
+
+  var GUITAR_TONES = {
+    clean:  'Clean Electric',
+    jazz:   'Warm Jazz',
+    pluck:  'Acoustic Pluck',
+    od:     'Light Overdrive',
+    synth:  'Synth Lead'
+  };
+
+  var BASS_TONES = {
+    finger:  'Fingered P-Bass',
+    picked:  'Picked Bass',
+    upright: 'Upright / Sub'
+  };
+
+  var METRO_TONES = {
+    wood:  'Woodblock',
+    click: 'Crisp Click',
+    rim:   'Rimshot',
+    hat:   'Hi-Hat',
+    beep:  'Soft Beep'
+  };
+
+  /* Generic pluck chain: osc(s) -> filter -> shaper? -> ampEnv -> channel */
+  function pluckVoice(freq, time, dur, vel, opts) {
+    var o = opts || {};
+    var amp = ctx.createGain();
+    var peak = Math.max(0.0001, vel);
+    amp.gain.setValueAtTime(0.0001, time);
+    amp.gain.exponentialRampToValueAtTime(peak, time + (o.attack || 0.004));
+    amp.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+    amp.connect(o.dest);
+
+    var filter = ctx.createBiquadFilter();
+    filter.type = o.filterType || 'lowpass';
+    filter.frequency.setValueAtTime(o.filterFreq || 4000, time);
+    if (o.filterEnd) filter.frequency.exponentialRampToValueAtTime(Math.max(80, o.filterEnd), time + dur);
+    filter.Q.value = o.filterQ || 0.8;
+    filter.connect(amp);
+
+    var oscs = [];
+    (o.oscs || [{ type: 'triangle', mult: 1, gain: 1 }]).forEach(function (spec) {
+      var osc = ctx.createOscillator();
+      osc.type = spec.type;
+      osc.frequency.setValueAtTime(freq * spec.mult, time);
+      if (spec.detune) osc.detune.setValueAtTime(spec.detune, time);
+      var g = ctx.createGain();
+      g.gain.value = spec.gain;
+      osc.connect(g); g.connect(filter);
+      osc.start(time);
+      osc.stop(time + dur + 0.05);
+      oscs.push(osc);
+    });
+
+    /* subtle body resonance for electric tones */
+    if (o.body) {
+      var bpf = ctx.createBiquadFilter();
+      bpf.type = 'peaking';
+      bpf.frequency.value = o.bodyFreq || 220;
+      bpf.Q.value = 1.2;
+      bpf.gain.value = 5;
+      filter.connect(bpf);
+      bpf.connect(o.dest);
+      filter.disconnect();
+      /* reconnect: filter -> bpf -> amp already handled above via o.dest chain */
+    }
+
+    if (o.shaper) {
+      var ws = ctx.createWaveShaper();
+      ws.curve = makeDistortionCurve(o.shaper);
+      ws.oversample = '2x';
+      filter.connect(ws);
+      ws.connect(amp);
+      /* remove direct filter->amp link by muting original path */
+      filter.disconnect();
+    }
+    return { oscs: oscs, amp: amp };
+  }
+
+  function makeDistortionCurve(amount) {
+    var n = 1024, curve = new Float32Array(n), deg = Math.PI / 180;
+    for (var i = 0; i < n; i++) {
+      var x = (i * 2) / n - 1;
+      curve[i] = ((3 + amount) * x * 20 * deg) / (Math.PI + amount * Math.abs(x));
+    }
+    return curve;
+  }
+
+  /* Karplus-Strong-ish acoustic pluck: noise burst through a decaying
+   * comb-ish filter chain + triangle body. Fast, convincing, no samples. */
+  function acousticPluck(freq, time, dur, vel) {
+    var src = ctx.createBufferSource();
+    src.buffer = noiseBuffer;
+    var bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = Math.min(8000, freq * 2.2);
+    bp.Q.value = 1.4;
+    var lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(Math.min(9000, freq * 6), time);
+    lp.frequency.exponentialRampToValueAtTime(Math.max(200, freq * 1.5), time + dur * 0.7);
+    var amp = ctx.createGain();
+    amp.gain.setValueAtTime(0.0001, time);
+    amp.gain.exponentialRampToValueAtTime(Math.max(0.0001, vel), time + 0.003);
+    amp.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+    src.connect(bp); bp.connect(lp); lp.connect(amp); amp.connect(channels.guitar);
+    src.start(time, Math.random() * 0.5);
+    src.stop(time + dur + 0.05);
+
+    /* body oscillators for pitch definition */
+    var body = ctx.createOscillator();
+    body.type = 'triangle';
+    body.frequency.setValueAtTime(freq, time);
+    var bg = ctx.createGain();
+    bg.gain.setValueAtTime(0.0001, time);
+    bg.gain.exponentialRampToValueAtTime(vel * 0.5, time + 0.005);
+    bg.gain.exponentialRampToValueAtTime(0.0001, time + dur * 0.8);
+    body.connect(bg); bg.connect(channels.guitar);
+    body.start(time); body.stop(time + dur + 0.05);
+  }
+
+  function playGuitarNote(freq, time, dur, vel, tone) {
+    if (!ctx) ensureContext();
+    if (mixer.guitar.muted) return;
+    dur = Math.max(0.08, dur);
+    vel = Math.min(1, Math.max(0.05, vel));
+    switch (tone) {
+      case 'jazz':
+        pluckVoice(freq, time, dur, vel * 0.9, {
+          dest: channels.guitar, filterType: 'lowpass', filterFreq: 1600, filterEnd: 500,
+          filterQ: 0.6, attack: 0.01,
+          oscs: [{ type: 'sine', mult: 1, gain: 1 }, { type: 'triangle', mult: 2, gain: 0.18 }]
+        });
+        break;
+      case 'pluck':
+        acousticPluck(freq, time, dur, vel);
+        break;
+      case 'od':
+        pluckVoice(freq, time, dur, vel * 0.85, {
+          dest: channels.guitar, filterType: 'lowpass', filterFreq: 3200, filterEnd: 900,
+          filterQ: 1.1, attack: 0.003, shaper: 18,
+          oscs: [{ type: 'sawtooth', mult: 1, gain: 0.7 }, { type: 'triangle', mult: 1, gain: 0.5, detune: 6 }]
+        });
+        break;
+      case 'synth':
+        pluckVoice(freq, time, dur, vel * 0.8, {
+          dest: channels.guitar, filterType: 'lowpass', filterFreq: 5200, filterEnd: 1400,
+          filterQ: 1.4, attack: 0.006,
+          oscs: [{ type: 'sawtooth', mult: 1, gain: 0.55 }, { type: 'triangle', mult: 1, gain: 0.65, detune: -6 }]
+        });
+        break;
+      case 'clean':
+      default:
+        pluckVoice(freq, time, dur, vel, {
+          dest: channels.guitar, filterType: 'lowpass', filterFreq: 4200, filterEnd: 1100,
+          filterQ: 0.7, body: true, bodyFreq: 240,
+          oscs: [{ type: 'triangle', mult: 1, gain: 1 }, { type: 'sine', mult: 2, gain: 0.12 }]
+        });
+        break;
+    }
+  }
+
+  function playBassNote(freq, time, dur, vel, tone) {
+    if (!ctx) ensureContext();
+    if (mixer.bass.muted) return;
+    dur = Math.max(0.1, dur);
+    vel = Math.min(1, Math.max(0.05, vel));
+    switch (tone) {
+      case 'picked':
+        pluckVoice(freq, time, dur, vel, {
+          dest: channels.bass, filterType: 'lowpass', filterFreq: 2400, filterEnd: 500,
+          filterQ: 1.6, attack: 0.002,
+          oscs: [{ type: 'sawtooth', mult: 1, gain: 0.8 }, { type: 'square', mult: 1, gain: 0.25 }]
+        });
+        break;
+      case 'upright':
+        pluckVoice(freq, time, dur, vel * 0.95, {
+          dest: channels.bass, filterType: 'lowpass', filterFreq: 900, filterEnd: 220,
+          filterQ: 0.9, attack: 0.012,
+          oscs: [{ type: 'sine', mult: 1, gain: 1 }, { type: 'triangle', mult: 2, gain: 0.3 }, { type: 'sine', mult: 3, gain: 0.08 }]
+        });
+        break;
+      case 'finger':
+      default:
+        pluckVoice(freq, time, dur, vel, {
+          dest: channels.bass, filterType: 'lowpass', filterFreq: 1500, filterEnd: 350,
+          filterQ: 1.0, attack: 0.006,
+          oscs: [{ type: 'sine', mult: 1, gain: 1 }, { type: 'triangle', mult: 1, gain: 0.45 }, { type: 'sawtooth', mult: 1, gain: 0.12 }]
+        });
+        break;
+    }
+  }
+
+  /* ---------- metronome ---------- */
+
+  function playMetroTick(time, accent, tone, feel) {
+    if (!ctx) ensureContext();
+    if (mixer.metronome.muted) return;
+    var vel = accent ? 1.0 : 0.55;
+    switch (tone) {
+      case 'click': {
+        var o = ctx.createOscillator();
+        o.type = 'square';
+        o.frequency.value = accent ? 2200 : 1600;
+        var g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, time);
+        g.gain.exponentialRampToValueAtTime(0.5 * vel, time + 0.001);
+        g.gain.exponentialRampToValueAtTime(0.0001, time + 0.05);
+        o.connect(g); g.connect(channels.metronome);
+        o.start(time); o.stop(time + 0.08);
+        break;
+      }
+      case 'rim': {
+        var n = ctx.createBufferSource();
+        n.buffer = noiseBuffer;
+        var bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass'; bp.frequency.value = 3200; bp.Q.value = 6;
+        var g2 = ctx.createGain();
+        g2.gain.setValueAtTime(0.0001, time);
+        g2.gain.exponentialRampToValueAtTime(0.6 * vel, time + 0.001);
+        g2.gain.exponentialRampToValueAtTime(0.0001, time + 0.06);
+        n.connect(bp); bp.connect(g2); g2.connect(channels.metronome);
+        n.start(time, Math.random()); n.stop(time + 0.1);
+        break;
+      }
+      case 'hat': {
+        var n2 = ctx.createBufferSource();
+        n2.buffer = noiseBuffer;
+        var hp = ctx.createBiquadFilter();
+        hp.type = 'highpass'; hp.frequency.value = 7000;
+        var g3 = ctx.createGain();
+        var dec = accent ? 0.09 : 0.045;
+        g3.gain.setValueAtTime(0.0001, time);
+        g3.gain.exponentialRampToValueAtTime(0.5 * vel, time + 0.001);
+        g3.gain.exponentialRampToValueAtTime(0.0001, time + dec);
+        n2.connect(hp); hp.connect(g3); g3.connect(channels.metronome);
+        n2.start(time, Math.random()); n2.stop(time + dec + 0.05);
+        break;
+      }
+      case 'beep': {
+        var o2 = ctx.createOscillator();
+        o2.type = 'sine';
+        o2.frequency.value = accent ? 1320 : 880;
+        var g4 = ctx.createGain();
+        g4.gain.setValueAtTime(0.0001, time);
+        g4.gain.exponentialRampToValueAtTime(0.4 * vel, time + 0.004);
+        g4.gain.setValueAtTime(0.4 * vel, time + 0.05);
+        g4.gain.exponentialRampToValueAtTime(0.0001, time + 0.09);
+        o2.connect(g4); g4.connect(channels.metronome);
+        o2.start(time); o2.stop(time + 0.12);
+        break;
+      }
+      case 'wood':
+      default: {
+        var o3 = ctx.createOscillator();
+        o3.type = 'sine';
+        o3.frequency.setValueAtTime(accent ? 1150 : 820, time);
+        o3.frequency.exponentialRampToValueAtTime(accent ? 900 : 640, time + 0.03);
+        var g5 = ctx.createGain();
+        g5.gain.setValueAtTime(0.0001, time);
+        g5.gain.exponentialRampToValueAtTime(0.65 * vel, time + 0.002);
+        g5.gain.exponentialRampToValueAtTime(0.0001, time + 0.07);
+        o3.connect(g5); g5.connect(channels.metronome);
+        o3.start(time); o3.stop(time + 0.1);
+        break;
+      }
+    }
+  }
+
+  /* ---------- drone ---------- */
+
+  var droneNodes = null;   // { oscs, gain }
+  var droneRootPc = 0;
+  var droneVoicing = 'root';
+  var droneOn = false;
+
+  var DRONE_INTERVALS = {
+    root:  [0],
+    power: [0, 7],
+    pad:   [0, 7, 12, 16]   /* root, 5th, octave, major 3rd an octave up */
+  };
+
+  function droneFreqs(rootPc) {
+    var baseMidi = 48 + rootPc; /* C3-range root */
+    return DRONE_INTERVALS[droneVoicing].map(function (iv) {
+      return SA.Theory.midiToFreq(baseMidi + iv);
+    });
+  }
+
+  function startDrone() {
+    if (!ctx) ensureContext();
+    stopDroneNodes(true);
+    var g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, ctx.currentTime);
+    g.gain.linearRampToValueAtTime(1.0, ctx.currentTime + 0.6); /* smooth fade-in */
+    g.connect(channels.drone);
+    var oscs = droneFreqs(droneRootPc).map(function (f, i) {
+      var o = ctx.createOscillator();
+      o.type = i === 0 ? 'sawtooth' : 'sine';
+      o.frequency.value = f;
+      var og = ctx.createGain();
+      og.gain.value = i === 0 ? 0.16 : 0.1;
+      /* gentle detune shimmer on the pad voicing */
+      if (droneVoicing === 'pad' && i > 0) o.detune.value = (i % 2 ? 5 : -5);
+      o.connect(og); og.connect(g);
+      o.start();
+      return o;
+    });
+    /* lowpass so the drone sits under everything */
+    var lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass'; lp.frequency.value = 1200;
+    g.disconnect();
+    /* rewire: oscs -> og -> lp -> g */
+    oscs.forEach(function (o, i) {
+      /* find its gain node by re-checking connections is not possible;
+       * simpler: rebuild below */
+    });
+    droneNodes = { oscs: oscs, gain: g };
+    /* Simplest correct wiring: connect og gains straight to lp then g.
+     * We rebuild the chain here to keep it clean: */
+    rebuildDroneChain(g, lp, oscs);
+  }
+
+  function rebuildDroneChain(g, lp, oscs) {
+    /* oscs were connected to g already; insert lp by moving g's output */
+    g.connect(lp);
+    lp.connect(channels.drone);
+    g.disconnect();
+  }
+
+  function stopDroneNodes(immediate) {
+    if (!droneNodes) return;
+    var nodes = droneNodes;
+    droneNodes = null;
+    var t = ctx ? ctx.currentTime : 0;
+    if (!immediate && ctx) {
+      nodes.gain.gain.cancelScheduledValues(t);
+      nodes.gain.gain.setValueAtTime(nodes.gain.gain.value, t);
+      nodes.gain.gain.linearRampToValueAtTime(0.0001, t + 0.4);
+    }
+    nodes.oscs.forEach(function (o) {
+      try { o.stop(immediate ? t : t + 0.5); } catch (e) {}
+    });
+    setTimeout(function () {
+      try { nodes.gain.disconnect(); } catch (e) {}
+    }, immediate ? 0 : 600);
+  }
+
+  function setDrone(on, rootPc, voicing) {
+    if (voicing !== undefined) droneVoicing = voicing;
+    if (rootPc !== undefined) droneRootPc = rootPc;
+    droneOn = on;
+    if (on) {
+      startDrone();
+    } else {
+      stopDroneNodes(false);
+    }
+  }
+
+  function refreshDroneRoot(rootPc) {
+    droneRootPc = rootPc;
+    if (droneOn && droneNodes && ctx) {
+      var freqs = droneFreqs(rootPc);
+      droneNodes.oscs.forEach(function (o, i) {
+        if (freqs[i] !== undefined) o.frequency.setTargetAtTime(freqs[i], ctx.currentTime, 0.03);
+      });
+    }
+  }
+
+  /* ---------- swing timing math ----------
+   * beatDur = seconds per beat. subdivision: 1=quarter, 2=8th, 3=triplet,
+   * 4=16th. Returns the time (seconds after beat start) of grid step `step`
+   * within a beat, plus its duration in seconds. */
+
+  function swingStepTime(step, subdivision, beatDur, swingOn, ratio) {
+    var r = ratio || 2 / 3;
+    if (!swingOn) {
+      var dur0 = beatDur / subdivision;
+      return { t: step * dur0, dur: dur0 };
+    }
+    if (subdivision === 2) {
+      /* 8ths: on-beat at 0, off-beat pushed to ratio*beat */
+      if (step === 0) return { t: 0, dur: r * beatDur };
+      return { t: r * beatDur, dur: (1 - r) * beatDur };
+    }
+    if (subdivision === 4) {
+      /* 16ths: delay every odd 16th (the "e" and "a") toward the next
+       * even 16th — classic swung-16th shuffle. Even 16ths stay on grid. */
+      var grid = beatDur / 4;
+      if (step % 2 === 0) return { t: step * grid, dur: grid * (r * 2 - 1) + grid * (1 - r) };
+      /* odd step: push toward next even slot by (r - 0.5) */
+      var push = (r - 0.5) * grid * 2;
+      return { t: step * grid + push, dur: grid * (1 - r) * 2 };
+    }
+    /* triplets & quarters: no swing applied */
+    var dur = beatDur / subdivision;
+    return { t: step * dur, dur: dur };
+  }
+
+  /* ---------- transport / scheduler ---------- */
+
+  var transport = {
+    running: false,
+    bpm: 100,
+    swing: false,
+    swingRatio: 2 / 3,
+    subdivision: 2,        /* steps per beat */
+    countIn: false,
+    metroOn: true,
+    metroTone: 'wood',
+    metroFeel: 'all',      /* 'all' | 'backbeat' */
+    guitarTone: 'clean',
+    bassTone: 'finger',
+    /* event source set by app.js */
+    getEvents: null,       /* (loopIndex) -> [{beat, dur, midi, chan, vel}] */
+    loopBeats: 4,
+    onLoop: null,          /* (loopIndex) => void, called at each loop boundary */
+    onStep: null,          /* ({beat, midi, chan, time}) for fretboard lighting */
+    _timer: null,
+    _nextStepTime: 0,
+    _stepIndex: 0,         /* global step counter (subdivision steps) */
+    _loopIndex: 0,
+    _startTime: 0
+  };
+
+  var LOOKAHEAD_MS = 25;
+  var SCHEDULE_AHEAD = 0.12; /* seconds */
+
+  function beatDur() { return 60 / transport.bpm; }
+
+  function stepsPerBar() { return transport.loopBeats * transport.subdivision; }
+
+  function start(overrides) {
+    ensureContext();
+    if (overrides) Object.keys(overrides).forEach(function (k) { transport[k] = overrides[k]; });
+    if (transport.running) return;
+    transport.running = true;
+    transport._stepIndex = 0;
+    transport._loopIndex = 0;
+    transport._startTime = ctx.currentTime + 0.06;
+    transport._nextStepTime = transport._startTime;
+    transport._timer = setInterval(schedulerTick, LOOKAHEAD_MS);
+    schedulerTick();
+  }
+
+  function stop() {
+    transport.running = false;
+    if (transport._timer) { clearInterval(transport._timer); transport._timer = null; }
+    stopDroneNodes(false);
+  }
+
+  function schedulerTick() {
+    if (!transport.running || !ctx) return;
+    while (transport._nextStepTime < ctx.currentTime + SCHEDULE_AHEAD) {
+      scheduleStep(transport._stepIndex, transport._nextStepTime);
+      advanceStep();
+    }
+  }
+
+  function advanceStep() {
+    var bd = beatDur();
+    var sub = transport.subdivision;
+    var stepInBeat = transport._stepIndex % sub;
+    var beatInLoop = Math.floor(transport._stepIndex / sub) % transport.loopBeats;
+
+    /* time until next step depends on swing placement */
+    var cur = swingStepTime(stepInBeat, sub, bd, transport.swing, transport.swingRatio);
+    var nextStep = (transport._stepIndex + 1) % stepsPerBar();
+    var nextBeatInLoop = Math.floor(nextStep / sub);
+    var next;
+    if (nextStep === 0 || nextBeatInLoop !== beatInLoop) {
+      /* crossing into next beat/loop */
+      var curBeatStart = beatInLoop * bd;
+      var nextAbs = (beatInLoop + 1) * bd;
+      var delta = nextAbs - (curBeatStart + cur.t);
+      transport._nextStepTime += Math.max(0.02, delta);
+    } else {
+      var nxt = swingStepTime(nextStep % sub, sub, bd, transport.swing, transport.swingRatio);
+      transport._nextStepTime += Math.max(0.02, nxt.t - cur.t);
+    }
+    transport._stepIndex++;
+    if (transport._stepIndex % stepsPerBar() === 0) {
+      transport._loopIndex++;
+      /* clear the event cache so getEvents() regenerates fresh events
+       * (random patterns, new cycle order, changed settings) */
+      transport._eventsForLoop = null;
+      if (transport.onLoop) transport.onLoop(transport._loopIndex);
+    }
+  }
+
+  function scheduleStep(stepIndex, time) {
+    var sub = transport.subdivision;
+    var bd = beatDur();
+    var totalSteps = stepsPerBar();
+    var stepInLoop = ((stepIndex % totalSteps) + totalSteps) % totalSteps;
+    var stepInBeat = stepInLoop % sub;
+    var beatInLoop = Math.floor(stepInLoop / sub);
+    var beatPos = beatInLoop + swingStepTime(stepInBeat, sub, 1, transport.swing, transport.swingRatio).t / bd;
+
+    var st = swingStepTime(stepInBeat, sub, bd, transport.swing, transport.swingRatio);
+    var noteDur = st.dur;
+
+    /* count-in bar: first bar of loop 0 plays metronome only */
+    var inCountInBar = transport.countIn && transport._loopIndex === 0 && stepIndex < sub * 4;
+
+    /* --- metronome --- */
+    if (transport.metroOn) {
+      var isBeat = stepInBeat === 0;
+      var beatNum = beatInLoop; /* 0-based within loop */
+      if (inCountInBar) {
+        /* count-in bar: click every beat, accented on 1 */
+        if (isBeat) playMetroTick(time, beatNum === 0, transport.metroTone, transport.metroFeel);
+      } else if (isBeat) {
+        var accent;
+        if (transport.metroFeel === 'backbeat') accent = (beatNum === 1 || beatNum === 3);
+        else accent = (beatNum === 0);
+        playMetroTick(time, accent, transport.metroTone, transport.metroFeel);
+      }
+    }
+
+    /* --- app events (guitar / bass) --- */
+    if (transport.getEvents && !inCountInBar) {
+      var events = transport._eventsForLoop || (transport._eventsForLoop = transport.getEvents(transport._loopIndex));
+      events.forEach(function (ev) {
+        if (ev.step === stepInLoop) {
+          var when = time;
+          var freq = SA.Theory.midiToFreq(ev.midi);
+          if (ev.chan === 'bass') {
+            playBassNote(freq, when, Math.max(noteDur, ev.durBeats || 0.5) * bd * 0.92, ev.vel || 0.8, transport.bassTone);
+          } else {
+            playGuitarNote(freq, when, Math.max(noteDur, ev.durBeats || 0.5) * bd * 0.92, ev.vel || 0.85, transport.guitarTone);
+          }
+          if (transport.onStep) transport.onStep({ beat: beatPos, midi: ev.midi, chan: ev.chan || 'guitar', time: when, string: ev.string, fret: ev.fret });
+        }
+      });
+    }
+  }
+
+  /* Tap tempo helper (managed by app.js, exposed here for convenience) */
+  var tapTimes = [];
+  function tap() {
+    var now = performance.now();
+    tapTimes.push(now);
+    if (tapTimes.length > 6) tapTimes.shift();
+    /* keep taps within 2.5s of each other */
+    tapTimes = tapTimes.filter(function (t, i) { return i === 0 || now - t < 2500; });
+    if (tapTimes.length < 2) return null;
+    var sum = 0;
+    for (var i = 1; i < tapTimes.length; i++) sum += tapTimes[i] - tapTimes[i - 1];
+    var avg = sum / (tapTimes.length - 1);
+    return Math.round(Math.min(240, Math.max(40, 60000 / avg)));
+  }
+
+  /* ---------- exports ---------- */
+  SA.Audio = {
+    CHANNELS: CHANNELS,
+    GUITAR_TONES: GUITAR_TONES,
+    BASS_TONES: BASS_TONES,
+    METRO_TONES: METRO_TONES,
+    ensureContext: ensureContext,
+    applyMixer: applyMixer,
+    getMixer: function () { return mixer; },
+    setChannel: function (name, patch) {
+      if (!mixer[name]) return;
+      Object.keys(patch).forEach(function (k) { mixer[name][k] = patch[k]; });
+      applyMixer();
+    },
+    playGuitarNote: playGuitarNote,
+    playBassNote: playBassNote,
+    playMetroTick: playMetroTick,
+    setDrone: setDrone,
+    refreshDroneRoot: refreshDroneRoot,
+    start: start,
+    stop: stop,
+    isRunning: function () { return transport.running; },
+    transport: transport,
+    tap: tap,
+    swingStepTime: swingStepTime,
+    beatDur: beatDur
+  };
+})(window.SA);
