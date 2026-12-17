@@ -52,11 +52,20 @@ window.SA = window.SA || {};
     }
   }
 
-  /* Compute interval label for a semitone offset from root */
+  /* Scale degree labels for the fretboard (labelMode 'intervals').
+   * MUST stay in sync with theory.js SEMI_SYMBOL (the table behind
+   * scaleFormula) so the fretboard and the info-strip formula never disagree
+   * about the same tone.
+   * v1.1.4: 1/2/5 semitones used to read 'b9'/'9'/'11' (chord-extension
+   * vocabulary) while the formula right above read '♭2'/'2'/'4' — e.g. C major
+   * showed "Formula 1 - 2 - 3 - 4 - 5 - 6 - 7" but a '9' and an '11' on the
+   * fretboard. Standard scale-degree names now used everywhere;
+   * intervalCategory already accepts both vocabularies, so colours are
+   * unchanged. */
   function intervalLabelForSemi(semi) {
     var s = ((semi % 12) + 12) % 12;
     var table = {
-      0: 'R', 1: 'b9', 2: '9', 3: 'b3', 4: '3', 5: '11',
+      0: 'R', 1: 'b2', 2: '2', 3: 'b3', 4: '3', 5: '4',
       6: 'b5', 7: '5', 8: 'b6', 9: '6', 10: 'b7', 11: '7'
     };
     return table[s];

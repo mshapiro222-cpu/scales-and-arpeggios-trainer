@@ -142,6 +142,7 @@ TEST_SUITE = [
     "tests/random_pattern_test.js",
     "tests/live_switch_test.js",
     "tests/scheduler_stress_test.js",
+    "tests/cycle_and_labels_test.js",
 ]
 
 

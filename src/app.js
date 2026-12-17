@@ -272,6 +272,18 @@ window.SA = window.SA || {};
     if (!seq.length) return [];
     var spread = opts && opts.spread;
     var out = [];
+    if (spread && steps && seq.length > steps) {
+      /* Cycle tab: a full-neck chord run can hold more notes than the bar
+       * segment has steps (e.g. 16 chord tones across 0–22 into 8 eighth-notes
+       * at the default 1 bar/chord). Distributing those stacked TWO notes on
+       * every step — a double-stop wash rather than an arpeggio. Keep the
+       * first `steps` notes instead: for ordered patterns that is the
+       * pitch-class-complete ascending run (verified: the first 8 Cmaj7
+       * positions still contain C/E/G/B), so each note lands on its own step
+       * and cleanly fills the bar. Players who want the whole-neck run can
+       * raise Bars/Chord so the segment has enough steps for every note. */
+      seq = seq.slice(0, steps);
+    }
     var n = seq.length;
     var i, p, step, durBeats;
     if (spread && steps) {
