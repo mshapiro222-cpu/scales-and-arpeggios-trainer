@@ -124,8 +124,19 @@ function coverageCheck(scaleId, rootPc, span, need) {
   const r = coverageCheck('ionian', 0, 5, 7);
   check('B1 every major-scale shape (span 5) covers all 7 pitch classes',
     r.incomplete === 0 && r.shapes.length > 0, r.incomplete + ' incomplete of ' + r.shapes.length);
-  check('B2 span-3 window yields no major shapes (physically cannot hold 7 tones)',
-    shapesFor('ionian', 0, 3).length === 0);
+  /* v1.1.1: the old claim "span-3 windows cannot hold 7 tones" was only true
+   * under the buggy open-string pcs table (D/G/high-E two semitones low).
+   * With correct tuning data a 3-fret window CAN cover all 7 major-scale pcs
+   * (e.g. frets 5-7 hold C D E F G A B), so shapes are legitimately offered.
+   * Note scaleShapes clamps span to [3,8] (CAGED_SPANS), so a span-1 request
+   * is really a 3-fret window — assert the clamp, not an empty result. */
+  const s1 = shapesFor('ionian', 0, 1);
+  check('B2a span<3 clamps to 3-fret windows (not empty)',
+    s1.length > 0 && s1.every(sh => sh.maxFret - sh.minFret === 2),
+    s1.length + ' shapes');
+  const span3 = coverageCheck('ionian', 0, 3, 7);
+  check('B2b every span-3 major shape covers all 7 pitch classes',
+    span3.incomplete === 0, span3.incomplete + ' incomplete of ' + span3.shapes.length);
   const pent = coverageCheck('maj_pent', 0, 4, 5);
   check('B3 pentatonic shapes all complete and non-empty at span 4',
     pent.incomplete === 0 && pent.shapes.length > 0, pent.incomplete + '/' + pent.shapes.length);

@@ -461,8 +461,8 @@ footer {
   </footer>
 
 <script>
-window.SA_VERSION = "1.1.0";
-window.SA_BUILDDATE = "2026-12-17 18:51";
+window.SA_VERSION = "1.1.1";
+window.SA_BUILDDATE = "2026-12-17 19:34";
 </script>
 <script>
 /* ============================================================
@@ -949,14 +949,22 @@ window.SA = window.SA || {};
   /* ---------- fretboard mapping ---------- */
 
   var TUNINGS = {};
-  /* Open-string pitch classes + MIDI numbers (low string first).
-   * Guitar: E2 A2 D3 G3 B3 E4 (MIDI 40..64). Bass: E1 A1 D2 G2 (28..43). */
+  /* Open-string MIDI numbers (low string first).
+   * Guitar: E2 A2 D3 G3 B3 E4 (MIDI 40..64). Bass: E1 A1 D2 G2 (28..43).
+   * v1.1.2: pitch classes are DERIVED from the MIDI numbers below — there is
+   * deliberately no hand-maintained pcs array. (In v1.0.0–v1.1.1 a hand-typed
+   * pcs array had drifted 2 semitones low on the D/G/high-E strings, which
+   * mislabeled fretboard dots and put wrong notes into scale shapes.) */
   TUNINGS = {
-    standard: { label: 'E Standard',  pcs: [4, 9, 0, 5, 11, 2], midis: [40, 45, 50, 55, 59, 64] },
-    eb:       { label: 'E♭ Standard', pcs: [3, 8, 11, 4, 10, 1], midis: [39, 44, 49, 54, 58, 63] },
-    dropd:    { label: 'Drop D',      pcs: [2, 9, 0, 5, 11, 2], midis: [38, 45, 50, 55, 59, 64] },
-    bass:     { label: 'Bass E-A-D-G', pcs: [4, 9, 0, 5],        midis: [28, 33, 38, 43] }
+    standard: { label: 'E Standard',  midis: [40, 45, 50, 55, 59, 64] },
+    eb:       { label: 'E♭ Standard', midis: [39, 44, 49, 54, 58, 63] },
+    dropd:    { label: 'Drop D',      midis: [38, 45, 50, 55, 59, 64] },
+    bass:     { label: 'Bass E-A-D-G', midis: [28, 33, 38, 43] }
   };
+  Object.keys(TUNINGS).forEach(function (id) {
+    var t = TUNINGS[id];
+    t.pcs = t.midis.map(function (m) { return ((m % 12) + 12) % 12; });
+  });
 
   var FRETS_GUITAR = 22;
   var FRETS_BASS = 20;

@@ -134,6 +134,7 @@ TEST_SUITE = [
     "tests/pattern_audit.js",
     "tests/regression_adversarial.js",
     "tests/exhaustive_shapes_test.js",
+    "tests/tuning_table_test.js",
     "tests/bass_wiring_test.js",
     "tests/persistence_test.js",
     "tests/random_pattern_test.js",
