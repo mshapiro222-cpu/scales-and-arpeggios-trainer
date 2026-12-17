@@ -558,6 +558,94 @@ window.SA = window.SA || {};
     return pickPositions(tuningId, set, minFret, maxFret, true);
   }
 
+  /* ---------- CAGED-style shapes / positions ----------
+   * A "shape" is a compact fret window (a fixed number of frets, like the
+   * CAGED positions) that contains every tone of the scale or arpeggio,
+   * anchored on a root position on the two lowest strings (low E / A).
+   *
+   * Returns [{ id, name, anchorString, anchorFret, minFret, maxFret,
+   *            positions: [{string, fret, pc, midi, degree}] }]
+   *
+   * `positions` is ordered for playing: the anchor root FIRST, then every
+   * remaining tone ascending in pitch — so a drill can start on the root at
+   * the low E (or A) string, climb to the high e string, and return. */
+  var CAGED_SPANS = [3, 4, 5, 6];
+  var STRING_NAMES = ['E', 'A', 'D', 'G', 'B', 'e'];
+
+  function cagedSpans() { return CAGED_SPANS.slice(); }
+
+  function scaleShapes(tuningId, rootPc, semis, span) {
+    var t = TUNINGS[tuningId] || TUNINGS.standard;
+    if (t === TUNINGS.bass) return [];            /* shapes are a guitar concept */
+    span = Math.max(3, Math.min(8, span || 4));
+    var maxFret = FRETS_GUITAR;
+    var rpc = ((rootPc % 12) + 12) % 12;
+    var pcSet = {};
+    var degreeOf = {};
+    semis.forEach(function (s, i) {
+      var pc = (rpc + ((s % 12) + 12) % 12) % 12;
+      pcSet[pc] = true;
+      if (degreeOf[pc] === undefined) degreeOf[pc] = i;
+    });
+
+    /* anchors: every root position on the two lowest strings */
+    var anchors = [];
+    for (var si = 0; si <= 1; si++) {
+      for (var f = 0; f <= maxFret; f++) {
+        if ((t.pcs[si] + f) % 12 === rpc) anchors.push({ string: si, fret: f });
+      }
+    }
+
+    var shapes = [];
+    anchors.forEach(function (anchor, ai) {
+      var minFret = anchor.fret;
+      var hi = Math.min(maxFret, anchor.fret + span - 1);
+      var positions = [];
+      for (var s2 = 0; s2 < t.pcs.length; s2++) {
+        /* On A-string-anchored shapes the low E string still participates,
+         * but only from the anchor fret up (keeps the root the lowest note
+         * of the shape, the way CAGED boxes are drawn). */
+        var loFret = (s2 === 0 && anchor.string === 1) ? anchor.fret : minFret;
+        for (var f2 = loFret; f2 <= hi; f2++) {
+          var pc = (t.pcs[s2] + f2) % 12;
+          if (!pcSet[pc]) continue;
+          var midi = t.midis[s2] + f2;
+          /* Keep the root the lowest note of the shape: on A-string-anchored
+           * shapes, low E notes that sit below the root are skipped (the way
+           * CAGED boxes are drawn / played). */
+          if (s2 === 0 && anchor.string === 1 && midi < t.midis[1] + anchor.fret) continue;
+          positions.push({
+            string: s2, fret: f2, pc: pc,
+            midi: midi,
+            degree: degreeOf[pc]
+          });
+        }
+      }
+      if (!positions.length) return;
+      /* order: anchor root first, then ascending pitch */
+      positions.sort(function (a, b) { return a.midi - b.midi || a.string - b.string; });
+      var rootIdx = -1;
+      for (var i = 0; i < positions.length; i++) {
+        if (positions[i].string === anchor.string && positions[i].fret === anchor.fret) {
+          rootIdx = i; break;
+        }
+      }
+      if (rootIdx > 0) positions.unshift(positions.splice(rootIdx, 1)[0]);
+      var an = STRING_NAMES[anchor.string] + (anchor.fret === 0 ? ' (open)' : ' fret ' + anchor.fret);
+      shapes.push({
+        id: 'shape_' + ai,
+        name: 'Shape ' + (ai + 1) + ' — root on ' + an + ' (frets ' + minFret + '–' + hi + ')',
+        shortName: 'Root ' + an + ', frets ' + minFret + '–' + hi,
+        anchorString: anchor.string,
+        anchorFret: anchor.fret,
+        minFret: minFret,
+        maxFret: hi,
+        positions: positions
+      });
+    });
+    return shapes;
+  }
+
   /* ---------- exports ---------- */
   SA.Theory = {
     LETTERS: LETTERS,
@@ -585,6 +673,8 @@ window.SA = window.SA || {};
     midiToFreq: midiToFreq,
     pickPositions: pickPositions,
     chordPositions: chordPositions,
+    scaleShapes: scaleShapes,
+    cagedSpans: cagedSpans,
     pcOfName: pcOfName
   };
 })(window.SA);

@@ -83,7 +83,8 @@ window.SA = window.SA || {};
       pcNames: {},                        /* pc -> note name */
       active: null,                       /* {string, fret} currently sounding */
       hideOutside: false,
-      tuningId: opts.tuningId || 'standard'
+      tuningId: opts.tuningId || 'standard',
+      shapeCells: null                    /* {"string:fret": true} active CAGED shape */
     };
     this.onFretClick = opts.onFretClick || function () {};
   }
@@ -240,7 +241,7 @@ window.SA = window.SA || {};
       var txt = g.querySelector('.fb-notelabel');
       var halo = g.querySelector('.fb-halo');
 
-      g.classList.remove('lit', 'dim');
+      g.classList.remove('lit', 'dim', 'offshape');
       halo.setAttribute('opacity', 0);
 
       if (!info) {
@@ -253,6 +254,11 @@ window.SA = window.SA || {};
       }
       g.removeAttribute('display');
       if (!inZone) g.classList.add('dim');
+
+      /* CAGED shape membership: scale tones outside the active shape get
+       * dimmed and marked so the selected position stands out. */
+      var inShape = !s.shapeCells || s.shapeCells[string + ':' + fret];
+      if (!inShape) g.classList.add('offshape');
 
       /* colour by interval category */
       var label = (typeof info === 'string') ? info : intervalLabelForSemi(pc - s.rootPc);

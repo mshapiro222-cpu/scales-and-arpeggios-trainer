@@ -23,7 +23,11 @@ window.SA = window.SA || {};
     tab: 'scales',
     scaleId: 'ionian',
     arpId: 'maj7',
-    pattern: 'up',               /* up | down | updown | three | four | random */
+    pattern: 'up',               /* up | down | updown | three | four | random | shape */
+    shapeMode: 'auto',           /* auto | off | manual (scales/arpeggios tabs) */
+    shapeFret: 0,                /* selected position, low-string root fret (auto mode) */
+    shapeSel: { string: 0, fret: 0 }, /* manual shape anchor */
+    shapeSpan: 4,                /* width of the shape window in frets */
     minFret: 0,
     maxFret: 22,
     hideOutside: false,
@@ -124,25 +128,65 @@ window.SA = window.SA || {};
 
   /* ================= note sequence generation ================= */
 
+  function currentSemis() {
+    return state.tab === 'arpeggios' ? currentArp().semis : currentScale().semis;
+  }
+
+  /* Does the active shape (position) system apply to the current tab? */
+  function shapesEnabled() {
+    return (state.tab === 'scales' || state.tab === 'arpeggios') &&
+      state.shapeMode !== 'off' && state.tuning !== 'bass';
+  }
+
+  /* Compute the active CAGED-style shape list for the current theory.
+   * Shapes = compact fret windows anchored on root positions on the two
+   * lowest strings; `positions` is ordered root-first then ascending in
+   * pitch, ready for the "play up to the high e and come back" drill. */
+  function computeShapes() {
+    if (!shapesEnabled()) return [];
+    return T.scaleShapes(state.tuning, rootPc(), currentSemis(), state.shapeSpan);
+  }
+
+  /* Index of the shape currently selected (manual: state.shapeSel anchor;
+   * auto: the shape whose window sits closest to the neck-focus centre). */
+  function activeShapeIndex(shapes) {
+    if (!shapes.length) return -1;
+    if (state.shapeMode === 'manual') {
+      var sel = state.shapeSel;
+      for (var i = 0; i < shapes.length; i++) {
+        if (shapes[i].anchorString === sel.string && shapes[i].anchorFret === sel.fret) return i;
+      }
+      return 0;
+    }
+    /* auto */
+    var centre = (state.minFret + state.maxFret) / 2;
+    var best = 0, bestDist = Infinity;
+    for (var j = 0; j < shapes.length; j++) {
+      var d = Math.abs((shapes[j].minFret + shapes[j].maxFret) / 2 - centre);
+      if (d < bestDist) { bestDist = d; best = j; }
+    }
+    return best;
+  }
+
   /* Returns array of positions [{string,fret,pc,midi}] for the active
-   * scale/arpeggio within the fret window, ordered for smooth playing. */
+   * scale/arpeggio, ordered for smooth playing. When a shape is active the
+   * positions are exactly the shape's notes (root first); otherwise every
+   * tone inside the fret window. */
   function currentPositions() {
+    var shapes = computeShapes();
+    if (shapes.length) {
+      return shapes[activeShapeIndex(shapes)].positions;
+    }
     var r = rootPc();
     var pcs = {};
-    var semis;
-    if (state.tab === 'arpeggios') {
-      semis = currentArp().semis;
-    } else {
-      semis = currentScale().semis;
-    }
-    semis.forEach(function (s) { pcs[(r + s) % 12] = true; });
+    currentSemis().forEach(function (s) { pcs[(r + s) % 12] = true; });
     return T.pickPositions(state.tuning, pcs, state.minFret, state.maxFret, true);
   }
 
-  /* Build one bar of guitar events from a position list + pattern.
-   * Returns [{step, durBeats, midi, chan:'guitar', vel, string, fret}] */
-  function buildGuitarBar(positions, subdivision) {
-    if (!positions.length) return [];
+  /* Sequence of positions for the current pattern. For the 'shape' pattern:
+   * root on the low string → every tone ascending to the high e string →
+   * descend back to the root ("come back to the beginning"). */
+  function sequenceForPattern(positions) {
     var n = positions.length;
     var seq = [];
     var i;
@@ -194,19 +238,40 @@ window.SA = window.SA || {};
         }
         break;
       }
+      case 'shape': {
+        /* positions are root-first, then ascending. Play the whole shape up
+         * from the root on the low string to the highest note on the high e
+         * string, then come back down to the root — the beginning. */
+        if (!n) break;
+        for (i = 0; i < n; i++) seq.push(positions[i]);
+        for (i = n - 1; i >= 0; i--) seq.push(positions[i]);
+        break;
+      }
       case 'up':
       default:
         for (i = 0; i < n; i++) seq.push(positions[i]);
         break;
     }
-    /* spread across the bar: each note gets one subdivision step */
-    var stepsPerBar = 4 * subdivision;
+    return seq;
+  }
+
+  /* Build guitar events from a position list. When `steps` (total steps) is
+   * given, notes are spread evenly across the bar(s); otherwise one note per
+   * subdivision step, wrapping into later bars. Returns
+   * [{step, durBeats, midi, chan:'guitar', vel, string, fret}] */
+  function buildGuitarEvents(positions, subdivision, steps) {
+    var seq = sequenceForPattern(positions);
+    if (!seq.length) return [];
+    /* durBeats: how long one note lasts, in beats. With an explicit step
+     * grid, notes fill the bar evenly so the sequence never overflows. */
+    var durBeats = steps ? steps / seq.length / subdivision : 1 / subdivision;
     var out = [];
-    for (i = 0; i < seq.length; i++) {
+    for (var i = 0; i < seq.length; i++) {
       var p = seq[i];
+      var step = steps ? Math.floor(i * steps / seq.length) : i;
       out.push({
-        step: i % stepsPerBar,
-        durBeats: 1 / subdivision,
+        step: step,
+        durBeats: durBeats,
         midi: p.midi,
         chan: 'guitar',
         vel: 0.85,
@@ -227,11 +292,11 @@ window.SA = window.SA || {};
     return set;
   }
 
-  function bassBarContext(extra) {
+  function bassBarContext(extra, bars) {
     var ctx = {
       rootPc: rootPc(),
       scalePcs: scalePcSet(),
-      loopBeats: 4,
+      loopBeats: 4 * (bars || 1),
       subdivision: state.subdivision,
       swing: state.swing,
       swingRatio: state.swingRatio,
@@ -243,22 +308,32 @@ window.SA = window.SA || {};
 
   /* ================= transport event wiring ================= */
 
+  /* Guitar note count for the active tab's pattern — used to size the loop
+   * so the whole sequence fits inside the bar(s) without overlap. */
+  function guitarSeqLen(positions) {
+    return sequenceForPattern(positions).length;
+  }
+
+  /* Steps available per bar at the current subdivision (swing aside). */
+  function stepsPerBarNow() { return 4 * state.subdivision; }
+
   function buildLoopEvents(loopIndex) {
     var events = [];
+    var sub = state.subdivision;
 
     if (state.tab === 'cycle') {
       /* diatonic cycle: one chord per bar segment */
       var chords = cycleChordsForLoop(loopIndex);
       var barsPerChord = state.cycleBars;
-      var sub = state.subdivision;
 
       chords.forEach(function (chord, ci) {
         /* guitar: arpeggio of this chord within the window */
         var pcs = {};
         chord.semis.forEach(function (s) { pcs[(chord.rootPc + s) % 12] = true; });
         var pos = T.pickPositions(state.tuning, pcs, state.minFret, state.maxFret, true);
-        var barEvents = buildGuitarBar(pos, sub);
-        var segOffset = ci * barsPerChord * 4 * sub;
+        var segSteps = barsPerChord * stepsPerBarNow();
+        var barEvents = buildGuitarEvents(pos, sub, segSteps);
+        var segOffset = ci * barsPerChord * stepsPerBarNow();
         barEvents.forEach(function (ev) {
           ev.step += segOffset;
           ev.chordIndex = ci;
@@ -286,14 +361,18 @@ window.SA = window.SA || {};
       return events;
     }
 
-    /* scales / arpeggios: 1-bar loop */
+    /* scales / arpeggios: shape-aware, loop length adapts to the sequence */
     var positions = currentPositions();
-    var gEvents = buildGuitarBar(positions, state.subdivision);
+    var seqLen = guitarSeqLen(positions);
+    var perBar = stepsPerBarNow();
+    var bars = seqLen > perBar ? Math.ceil(seqLen / perBar) : 1;
+    var totalSteps = bars * perBar;
+    var gEvents = buildGuitarEvents(positions, sub, totalSteps);
     gEvents.forEach(function (ev) { events.push(ev); });
 
     if (state.bassOn) {
       var extra = { arpSemis: state.tab === 'arpeggios' ? currentArp().semis : null };
-      var bEvents = B.generateLoop(bassBarContext(extra));
+      var bEvents = B.generateLoop(bassBarContext(extra, bars));
       bEvents.forEach(function (ev) { events.push(ev); });
     }
     return events;
@@ -399,6 +478,8 @@ window.SA = window.SA || {};
     tuneSel.addEventListener('change', function () {
       state.tuning = tuneSel.value;
       rebuildBoards();
+      refreshShapeSelector('shapeSel');
+      refreshShapeSelector('shapeSel2');
       saveSettings();
     });
     tuneWrap.appendChild(tuneSel);
@@ -530,12 +611,17 @@ window.SA = window.SA || {};
 
   /* Total beats of one transport loop for the current tab/settings.
    * Must be set on the transport BEFORE scheduling starts, because the
-   * scheduler derives its step grid from it. */
+   * scheduler derives its step grid from it. For scales/arpeggios the loop
+   * grows to whole bars so every note of the sequence (e.g. the full shape
+   * up-and-back drill) fits without overlapping itself. */
   function computeLoopBeats() {
     if (state.tab === 'cycle') {
       return 7 * state.cycleBars * 4;
     }
-    return 4;
+    var seqLen = guitarSeqLen(currentPositions());
+    var perBar = 4 * state.subdivision;
+    var bars = seqLen > perBar ? Math.ceil(seqLen / perBar) : 1;
+    return bars * 4;
   }
 
   function startPlayback() {
@@ -702,7 +788,7 @@ window.SA = window.SA || {};
     var sel = $('arpSel');
     sel.innerHTML = '';
     var groups = {};
-    T.ARPEGIROS.forEach(function (a) {
+    T.ARPEGGIOS.forEach(function (a) {
       if (!groups[a.group]) {
         var g = document.createElement('optgroup');
         g.label = a.group;
@@ -719,7 +805,8 @@ window.SA = window.SA || {};
     var sel = $(containerId);
     sel.innerHTML = '';
     [['up', 'Ascending'], ['down', 'Descending'], ['updown', 'Up & Down'],
-     ['three', '3-Note Sequences'], ['four', '4-Note Sequences'], ['random', 'Random']].forEach(function (o) {
+     ['three', '3-Note Sequences'], ['four', '4-Note Sequences'], ['random', 'Random'],
+     ['shape', 'Shape Drill (up & back)']].forEach(function (o) {
       sel.appendChild(el('option', { value: o[0], text: o[1] }));
     });
     sel.value = state.pattern;
@@ -731,6 +818,72 @@ window.SA = window.SA || {};
       if (A.transport.running) refreshEvents();
       saveSettings();
     });
+  }
+
+  /* ================= shapes / positions ================= */
+
+  /* Fill the shape <select> for a tab with the available positions. */
+  function refreshShapeSelector(containerId) {
+    var sel = $(containerId);
+    if (!sel) return;
+    sel.innerHTML = '';
+    var off = el('option', { value: 'off', text: 'Off — full neck' });
+    sel.appendChild(off);
+    var shapes = computeShapes();
+    if (!shapes.length) {
+      sel.disabled = true;
+      sel.value = 'off';
+      return;
+    }
+    sel.disabled = false;
+    var auto = el('option', { value: 'auto', text: 'Auto (follow neck focus)' });
+    sel.appendChild(auto);
+    shapes.forEach(function (sh, i) {
+      sel.appendChild(el('option', { value: String(i), text: sh.shortName }));
+    });
+    if (state.shapeMode === 'off') sel.value = 'off';
+    else sel.value = state.shapeMode === 'manual' ? String(activeShapeIndex(shapes)) : 'auto';
+  }
+
+  function bindShapeSelector(containerId) {
+    var sel = $(containerId);
+    if (!sel) return;
+    sel.addEventListener('change', function () {
+      if (sel.value === 'off') {
+        state.shapeMode = 'off';
+      } else if (sel.value === 'auto') {
+        state.shapeMode = 'auto';
+      } else {
+        state.shapeMode = 'manual';
+        var shapes = computeShapes();
+        var sh = shapes[+sel.value];
+        if (sh) {
+          state.shapeSel = { string: sh.anchorString, fret: sh.anchorFret };
+          state.shapeFret = sh.anchorFret;
+        }
+      }
+      onShapeChange();
+      saveSettings();
+    });
+  }
+
+  function onShapeChange() {
+    /* keep both tabs' selectors in sync (shared state) */
+    refreshShapeSelector('shapeSel');
+    refreshShapeSelector('shapeSel2');
+    /* adopt the selected shape's window as the neck focus */
+    var shapes = computeShapes();
+    if (shapes.length) {
+      var sh = shapes[activeShapeIndex(shapes)];
+      if (sh) {
+        state.minFret = sh.minFret;
+        state.maxFret = sh.maxFret;
+      }
+    }
+    buildClampControls('clampControls');
+    buildClampControls('clampControls2');
+    buildClampControls('clampControls3');
+    onClampChange();
   }
 
   /* ================= neck clamp ================= */
@@ -1145,6 +1298,16 @@ window.SA = window.SA || {};
     var names = pcNameMap();
     var ids = tabBoardIds(state.tab);
     var board = boardsByTab[state.tab];
+    /* which cells belong to the active shape (for highlighting) */
+    var shapeCells = null;
+    var shapes = computeShapes();
+    if (shapes.length) {
+      var sh = shapes[activeShapeIndex(shapes)];
+      if (sh) {
+        shapeCells = {};
+        sh.positions.forEach(function (p) { shapeCells[p.string + ':' + p.fret] = true; });
+      }
+    }
     if (board) {
       board.setState({
         activePcs: pcs,
@@ -1154,7 +1317,8 @@ window.SA = window.SA || {};
         minFret: state.minFret,
         maxFret: state.maxFret,
         hideOutside: state.hideOutside,
-        tuningId: state.tuning
+        tuningId: state.tuning,
+        shapeCells: shapeCells
       });
     }
     if (bassBoard) {
@@ -1173,6 +1337,8 @@ window.SA = window.SA || {};
   }
 
   function onTheoryChange() {
+    refreshShapeSelector('shapeSel');
+    refreshShapeSelector('shapeSel2');
     refreshFretboards();
     A.refreshDroneRoot(rootPc());
     if (state.tab === 'cycle') updateCycleBanner(0);
@@ -1252,6 +1418,24 @@ window.SA = window.SA || {};
     patternBox.appendChild(el('label', { text: 'Pattern' }));
     patternBox.appendChild(el('select', { id: 'patternSel' }));
     scalesTop.appendChild(patternBox);
+    var shapeBox = el('div', { class: 'selector-box' });
+    shapeBox.appendChild(el('label', { text: 'Shape / Position' }));
+    var shapeRow = el('div', { class: 'shape-row' });
+    shapeRow.appendChild(el('select', { id: 'shapeSel' }));
+    var spanSel = el('select', { id: 'shapeSpanSel' });
+    T.cagedSpans().forEach(function (sp) {
+      spanSel.appendChild(el('option', { value: String(sp), text: sp + ' frets' }));
+    });
+    spanSel.value = String(state.shapeSpan);
+    spanSel.addEventListener('change', function () {
+      state.shapeSpan = +spanSel.value;
+      state.shapeMode = 'manual';
+      onShapeChange();
+      saveSettings();
+    });
+    shapeRow.appendChild(spanSel);
+    shapeBox.appendChild(shapeRow);
+    scalesTop.appendChild(shapeBox);
     scales.appendChild(scalesTop);
     scales.appendChild(el('div', { id: 'infoStrip', class: 'info-strip' }));
     scales.appendChild(el('div', { id: 'guitarBoard', class: 'fb-container' }));
@@ -1273,6 +1457,24 @@ window.SA = window.SA || {};
     patternBox2.appendChild(el('label', { text: 'Pattern' }));
     patternBox2.appendChild(el('select', { id: 'patternSel2' }));
     arpsTop.appendChild(patternBox2);
+    var shapeBox2 = el('div', { class: 'selector-box' });
+    shapeBox2.appendChild(el('label', { text: 'Shape / Position' }));
+    var shapeRow2 = el('div', { class: 'shape-row' });
+    shapeRow2.appendChild(el('select', { id: 'shapeSel2' }));
+    var spanSel2 = el('select', { id: 'shapeSpanSel2' });
+    T.cagedSpans().forEach(function (sp) {
+      spanSel2.appendChild(el('option', { value: String(sp), text: sp + ' frets' }));
+    });
+    spanSel2.value = String(state.shapeSpan);
+    spanSel2.addEventListener('change', function () {
+      state.shapeSpan = +spanSel2.value;
+      state.shapeMode = 'manual';
+      onShapeChange();
+      saveSettings();
+    });
+    shapeRow2.appendChild(spanSel2);
+    shapeBox2.appendChild(shapeRow2);
+    arpsTop.appendChild(shapeBox2);
     arps.appendChild(arpsTop);
     arps.appendChild(el('div', { id: 'infoStrip2', class: 'info-strip' }));
     arps.appendChild(el('div', { id: 'guitarBoard2', class: 'fb-container' }));
@@ -1320,12 +1522,15 @@ window.SA = window.SA || {};
     var strip = $(infoId);
     if (!strip) return;
     strip.innerHTML = '';
+    var shapes = computeShapes();
+    var activeShape = shapes.length ? shapes[activeShapeIndex(shapes)] : null;
     if (state.tab === 'arpeggios') {
       var arp = currentArp();
       var notes = T.arpeggioNotes(state.key, state.arpId, state.spelling);
       strip.appendChild(infoRow('Chord', state.key + ' ' + arp.name));
       strip.appendChild(infoRow('Formula', T.arpeggioFormula(state.arpId)));
       strip.appendChild(infoRow('Notes', notes.map(function (n) { return n.name; }).join('  ')));
+      if (activeShape) strip.appendChild(infoRow('Position', activeShape.name));
     } else if (state.tab === 'scales') {
       var sc = currentScale();
       var snotes = T.scaleNotes(state.key, state.scaleId, state.spelling);
@@ -1334,6 +1539,7 @@ window.SA = window.SA || {};
       strip.appendChild(infoRow('Formula', T.scaleFormula(state.scaleId)));
       strip.appendChild(infoRow('Notes', snotes.map(function (n) { return n.name; }).join('  ')));
       if (rel) strip.appendChild(infoRow('Relatives', rel.major + ' major / ' + rel.minor + ' minor'));
+      if (activeShape) strip.appendChild(infoRow('Position', activeShape.name));
     } else {
       var chords = T.diatonicChords(state.key, state.cycleHarmony, state.cycleDepth === 'triads' ? 'triads' : '7ths');
       strip.appendChild(infoRow('Walkthrough', state.key + ' ' +
@@ -1356,6 +1562,10 @@ window.SA = window.SA || {};
     buildArpSelector();
     buildPatternSelector('patternSel');
     buildPatternSelector('patternSel2');
+    refreshShapeSelector('shapeSel');
+    refreshShapeSelector('shapeSel2');
+    bindShapeSelector('shapeSel');
+    bindShapeSelector('shapeSel2');
     buildCycleControls();
     buildBandPanel();
     bindShortcuts();

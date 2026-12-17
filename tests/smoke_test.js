@@ -128,5 +128,38 @@ check('2-bar loop spans 16 steps', loop.length > 0 && Math.max(...loop.map(e => 
 /* swung 8th: on-beat at 0, off-beat at ratio*beat; verify ratios used */
 check('swing ratio bounds', 0.5 < 2 / 3 && 2 / 3 < 0.75);
 
+/* --- CAGED shape / position system --- */
+check('cagedSpans returns fret spans', Array.isArray(T.cagedSpans()) && T.cagedSpans().length >= 2);
+const caged = T.scaleShapes('standard', 0, [0, 2, 4, 5, 7, 9, 11], 4);
+check('C major produces shapes', caged.length > 0, caged.length);
+check('bass tuning produces no shapes', T.scaleShapes('bass', 0, [0, 2, 4, 5, 7, 9, 11], 4).length === 0);
+/* every shape: root first, ascending afterwards, root is the lowest note */
+let shapeOk = true, shapeReason = '';
+caged.forEach(sh => {
+  const ps = sh.positions;
+  if (!ps.length) { shapeOk = false; shapeReason = 'empty shape'; return; }
+  if (!(ps[0].pc === 0 && ps[0].string === sh.anchorString && ps[0].fret === sh.anchorFret)) {
+    shapeOk = false; shapeReason = 'root not first in ' + sh.id;
+  }
+  for (let i = 1; i < ps.length; i++) {
+    if (ps[i].midi < ps[i - 1].midi) { shapeOk = false; shapeReason = 'not ascending in ' + sh.id; break; }
+  }
+  if (ps.some(p => p.midi < ps[0].midi)) { shapeOk = false; shapeReason = 'root not lowest in ' + sh.id; }
+  /* all notes must be scale tones */
+  if (ps.some(p => ![0, 2, 4, 5, 7, 9, 11].includes(p.pc))) {
+    shapeOk = false; shapeReason = 'non-scale tone in ' + sh.id;
+  }
+});
+check('shapes: root-first, ascending, root lowest, all scale tones', shapeOk, shapeReason);
+/* every key produces at least one shape */
+let allKeysOk = true;
+for (let pc = 0; pc < 12; pc++) {
+  if (T.scaleShapes('standard', pc, [0, 2, 4, 5, 7, 9, 11], 5).length === 0) allKeysOk = false;
+}
+check('all 12 keys produce shapes', allKeysOk);
+/* arpeggio shapes work too */
+const arpShape = T.scaleShapes('standard', 0, [0, 4, 7], 4);
+check('arpeggio produces shapes', arpShape.length > 0 && arpShape[0].positions.length >= 3);
+
 console.log(fails === 0 ? '\nALL TESTS PASSED' : `\n${fails} TEST(S) FAILED`);
 process.exit(fails === 0 ? 0 : 1);

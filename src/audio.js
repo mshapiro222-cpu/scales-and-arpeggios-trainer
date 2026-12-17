@@ -110,7 +110,9 @@ window.SA = window.SA || {};
     filter.frequency.setValueAtTime(o.filterFreq || 4000, time);
     if (o.filterEnd) filter.frequency.exponentialRampToValueAtTime(Math.max(80, o.filterEnd), time + dur);
     filter.Q.value = o.filterQ || 0.8;
-    filter.connect(amp);
+    /* NOTE: the filter is connected to its next stage (body/shaper or the
+     * amp envelope) at the END of this function. Connecting it here and
+     * calling disconnect() later would sever the whole signal path. */
 
     var oscs = [];
     (o.oscs || [{ type: 'triangle', mult: 1, gain: 1 }]).forEach(function (spec) {
@@ -126,28 +128,29 @@ window.SA = window.SA || {};
       oscs.push(osc);
     });
 
-    /* subtle body resonance for electric tones */
+    /* Optional tone-shaping stages, wired IN SERIES between the filter and
+     * the amp envelope. Never call disconnect() here — it would cut every
+     * outgoing connection of the filter (including this new chain) and the
+     * voice would be silent. Chain: oscs -> filter -> [body] -> [shaper]
+     * -> amp (envelope) -> dest channel. */
+    var chain = filter;
     if (o.body) {
       var bpf = ctx.createBiquadFilter();
       bpf.type = 'peaking';
       bpf.frequency.value = o.bodyFreq || 220;
       bpf.Q.value = 1.2;
       bpf.gain.value = 5;
-      filter.connect(bpf);
-      bpf.connect(o.dest);
-      filter.disconnect();
-      /* reconnect: filter -> bpf -> amp already handled above via o.dest chain */
+      chain.connect(bpf);
+      chain = bpf;
     }
-
     if (o.shaper) {
       var ws = ctx.createWaveShaper();
       ws.curve = makeDistortionCurve(o.shaper);
       ws.oversample = '2x';
-      filter.connect(ws);
-      ws.connect(amp);
-      /* remove direct filter->amp link by muting original path */
-      filter.disconnect();
+      chain.connect(ws);
+      chain = ws;
     }
+    chain.connect(amp);
     return { oscs: oscs, amp: amp };
   }
 
@@ -367,6 +370,12 @@ window.SA = window.SA || {};
     var g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, ctx.currentTime);
     g.gain.linearRampToValueAtTime(1.0, ctx.currentTime + 0.6); /* smooth fade-in */
+    /* lowpass so the drone sits under everything.
+     * Chain: oscs -> og -> lp -> g -> drone channel. Built once, up front —
+     * no disconnect()/rewire step (that severed the signal and silenced it). */
+    var lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass'; lp.frequency.value = 1200;
+    lp.connect(g);
     g.connect(channels.drone);
     var oscs = droneFreqs(droneRootPc).map(function (f, i) {
       var o = ctx.createOscillator();
@@ -376,30 +385,11 @@ window.SA = window.SA || {};
       og.gain.value = i === 0 ? 0.16 : 0.1;
       /* gentle detune shimmer on the pad voicing */
       if (droneVoicing === 'pad' && i > 0) o.detune.value = (i % 2 ? 5 : -5);
-      o.connect(og); og.connect(g);
+      o.connect(og); og.connect(lp);
       o.start();
       return o;
     });
-    /* lowpass so the drone sits under everything */
-    var lp = ctx.createBiquadFilter();
-    lp.type = 'lowpass'; lp.frequency.value = 1200;
-    g.disconnect();
-    /* rewire: oscs -> og -> lp -> g */
-    oscs.forEach(function (o, i) {
-      /* find its gain node by re-checking connections is not possible;
-       * simpler: rebuild below */
-    });
     droneNodes = { oscs: oscs, gain: g };
-    /* Simplest correct wiring: connect og gains straight to lp then g.
-     * We rebuild the chain here to keep it clean: */
-    rebuildDroneChain(g, lp, oscs);
-  }
-
-  function rebuildDroneChain(g, lp, oscs) {
-    /* oscs were connected to g already; insert lp by moving g's output */
-    g.connect(lp);
-    lp.connect(channels.drone);
-    g.disconnect();
   }
 
   function stopDroneNodes(immediate) {

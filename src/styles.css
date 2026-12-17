@@ -208,6 +208,10 @@ main { padding: 16px; max-width: 1280px; margin: 0 auto; }
 }
 .big-select { font-size: 1.05rem; font-weight: 600; min-width: 220px; }
 
+/* shape / position selector row (shape dropdown + fret-span dropdown) */
+.shape-row { display: flex; gap: 8px; align-items: center; }
+.shape-row select { min-width: 0; }
+
 /* ---------- info strip ---------- */
 
 .info-strip {
@@ -244,6 +248,9 @@ main { padding: 16px; max-width: 1280px; margin: 0 auto; }
 }
 .fb-note { cursor: pointer; }
 .fb-note.dim { opacity: 0.22; }
+/* scale tone outside the active CAGED shape — faded so the shape stands out */
+.fb-note.offshape { opacity: 0.3; }
+.fb-note.offshape .fb-dot { stroke: #2c241d; }
 .fb-note.lit .fb-dot {
   filter: drop-shadow(0 0 6px #ffd166);
   transform: scale(1.25);
