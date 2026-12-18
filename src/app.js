@@ -1026,7 +1026,7 @@ window.SA = window.SA || {};
       ch.appendChild(slider);
       var volLabel = el('span', { class: 'mixer-vol', text: Math.round(A.getMixer()[name].vol * 100) + '%' });
       ch.appendChild(volLabel);
-      var muteBtn = el('button', { class: 'btn btn-mute', text: A.getMixer()[name].muted ? 'Muted' : 'On' });
+      var muteBtn = el('button', { id: 'muteBtn-' + name, class: 'btn btn-mute', text: A.getMixer()[name].muted ? 'Muted' : 'On' });
       muteBtn.addEventListener('click', function () {
         var m = !A.getMixer()[name].muted;
         A.setChannel(name, { muted: m });
@@ -1686,7 +1686,11 @@ window.SA = window.SA || {};
   function bindShortcuts() {
     document.addEventListener('keydown', function (e) {
       var tag = (e.target.tagName || '').toLowerCase();
-      if (tag === 'input' || tag === 'select' || tag === 'textarea') return;
+      /* Inputs/selects own their keys; a focused BUTTON already fires its
+       * native click on space/enter, so shortcuts must not double-fire. */
+      if (tag === 'input' || tag === 'select' || tag === 'textarea' || tag === 'button') return;
+      /* Never hijack browser/system combos (Ctrl+S save, Ctrl+D bookmark…). */
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       switch (e.key) {
         case ' ':
           e.preventDefault();
@@ -1721,7 +1725,14 @@ window.SA = window.SA || {};
         }
         case 'g': case 'G': {
           var ch = A.getMixer().guitar;
-          A.setChannel('guitar', { muted: !ch.muted });
+          var gm = !ch.muted;
+          A.setChannel('guitar', { muted: gm });
+          /* keep the mixer button label in sync (it only updated on click) */
+          var gmb = $('muteBtn-guitar');
+          if (gmb) {
+            gmb.textContent = gm ? 'Muted' : 'On';
+            gmb.classList.toggle('muted', gm);
+          }
           saveSettings();
           break;
         }

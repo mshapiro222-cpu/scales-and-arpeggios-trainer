@@ -17,6 +17,9 @@
  * Part F  metronome feel: 'click' tone exposes accents as 2200/1600 Hz —
  *         verify backbeat accents lands on beats 2 & 4.
  * Part G  tab-switch stress with drone + bass running.
+ * Part H  'random' cycle order re-shuffles on every playthrough.
+ * Part I  tap tempo (fake clock: averaging, gap reset, clamps) + keyboard
+ *         shortcuts (space/s/m/d/b/g/arrows, modifier & focus guards).
  *
  * Run via build.py or directly. Deterministic; exits non-zero on failure. */
 const fs = require('fs');
@@ -650,6 +653,120 @@ async function partH() {
   w.close();
 }
 
+/* ============================================================================
+ * PART I — tap tempo + keyboard shortcuts
+ * ========================================================================== */
+async function partI() {
+  console.log('\n=== (I) Tap tempo & shortcuts ===');
+  const { w, d, errors } = await boot(null);
+  const st = () => w.SA.App.getState();
+  const tr = () => w.SA.Audio.transport;
+  const tapBtn = d.getElementById('tapBtn');
+
+  /* fake clock so tap intervals are exact */
+  let t = 1000;
+  w.performance.now = () => t;
+  const tapAt = dt => { t += dt; tapBtn.click(); };
+
+  setBpmVal(w, d, 100);
+  tapAt(0); tapAt(500);
+  check('I: 2 taps @500ms -> 120 bpm', st().bpm === 120, 'bpm=' + st().bpm);
+  check('I: bpm input synced by tap', d.getElementById('bpmInput').value === '120');
+  tapAt(500);
+  check('I: 3 taps avg still 120', st().bpm === 120, 'bpm=' + st().bpm);
+
+  /* gap > 2.5s must RESET the sequence, not drag the average (the old filter
+   * kept the oldest tap: 0/500/1000/+3000 would have yielded ~45 bpm) */
+  tapAt(3000);
+  check('I: 3s gap resets tap (no bpm change)', st().bpm === 120, 'bpm=' + st().bpm);
+  tapAt(500);
+  check('I: re-tap after gap -> 120 again', st().bpm === 120, 'bpm=' + st().bpm);
+
+  /* clamping at both ends */
+  tapAt(3000);
+  tapAt(200); tapAt(200);
+  check('I: 200ms taps clamp to 240', st().bpm === 240, 'bpm=' + st().bpm);
+  tapAt(3000);
+  tapAt(2000); tapAt(2000);
+  check('I: 2000ms taps clamp to 40', st().bpm === 40, 'bpm=' + st().bpm);
+
+  /* single tap alone never changes bpm */
+  setBpmVal(w, d, 100);
+  tapAt(3000);
+  check('I: lone tap keeps bpm', st().bpm === 100, 'bpm=' + st().bpm);
+
+  /* ---------------- keyboard shortcuts ---------------- */
+  const key = (k, opts) => d.body.dispatchEvent(
+    new w.KeyboardEvent('keydown', Object.assign({ key: k, bubbles: true, cancelable: true }, opts || {})));
+
+  key(' ');
+  check('I: space starts playback', tr().running === true);
+  key(' ');
+  check('I: space stops playback', tr().running === false);
+
+  key('s');
+  check('I: s toggles swing', st().swing === true && tr().swing === true);
+  check('I: feel button reads Swing', d.getElementById('feelBtn').textContent === 'Swing');
+  key('s');
+  check('I: s toggles back', st().swing === false && d.getElementById('feelBtn').textContent === 'Straight');
+
+  /* metroOn defaults to true — first press turns it OFF */
+  key('m');
+  check('I: m toggles metro + checkbox', st().metroOn === false && d.getElementById('metroCb').checked === false);
+  key('m');
+  check('I: m toggles metro back on', st().metroOn === true && d.getElementById('metroCb').checked === true);
+
+  key('d');
+  check('I: d toggles drone + checkbox', st().droneOn === true && d.getElementById('droneCb').checked === true);
+  key('d');
+  check('I: d toggles drone off', st().droneOn === false);
+
+  key('b');
+  check('I: b toggles bass + checkbox', st().bassOn === true && d.getElementById('bassCb').checked === true);
+  key('b');
+  check('I: b toggles bass off', st().bassOn === false);
+
+  key('ArrowUp'); key('ArrowUp');
+  check('I: ArrowUp +10 bpm', st().bpm === 110, 'bpm=' + st().bpm);
+  key('ArrowDown');
+  check('I: ArrowDown -5 bpm', st().bpm === 105, 'bpm=' + st().bpm);
+  setBpmVal(w, d, 238);
+  key('ArrowUp');
+  check('I: ArrowUp clamps at 240', st().bpm === 240, 'bpm=' + st().bpm);
+  key('ArrowDown'); key('ArrowDown');
+  check('I: ArrowDown clamps at 40', st().bpm === 230, 'bpm=' + st().bpm);
+
+  /* modifier guard: Ctrl+S must NOT toggle swing (browser save dialog) */
+  key('s', { ctrlKey: true });
+  check('I: Ctrl+S ignored', st().swing === false);
+  key('d', { metaKey: true });
+  check('I: Cmd+D ignored', st().droneOn === false);
+
+  /* input-target guard: space inside bpmInput must not toggle playback */
+  const inp = d.getElementById('bpmInput');
+  inp.dispatchEvent(new w.KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+  check('I: space in input ignored', tr().running === false);
+
+  /* focused-button guard: jsdom doesn't fire the native click, so the shortcut
+   * must stay out of the way (real browsers would double-toggle otherwise) */
+  d.getElementById('playBtn').dispatchEvent(
+    new w.KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+  check('I: space on focused button ignored', tr().running === false);
+
+  /* guitar mute shortcut keeps the mixer button in sync */
+  const gmb = d.getElementById('muteBtn-guitar');
+  check('I: mixer button exists', !!gmb);
+  key('g');
+  check('I: g mutes guitar', w.SA.Audio.getMixer().guitar.muted === true);
+  check('I: mute button label synced', gmb.textContent === 'Muted' && gmb.classList.contains('muted'), gmb.textContent);
+  key('g');
+  check('I: g unmutes + label synced', w.SA.Audio.getMixer().guitar.muted === false &&
+    gmb.textContent === 'On' && !gmb.classList.contains('muted'), gmb.textContent);
+
+  check('I: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+  w.close();
+}
+
 /* ============================================================================ */
 (async function main() {
   console.log('Exploration suite — untested functionalities & corrupted settings');
@@ -663,6 +780,7 @@ async function partH() {
   if (run('F')) await partF();
   if (run('G')) await partG();
   if (run('H')) await partH();
+  if (run('I')) await partI();
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) {
     console.log('\nFAILURES:');
