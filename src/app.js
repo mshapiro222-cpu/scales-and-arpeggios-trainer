@@ -143,12 +143,17 @@ window.SA = window.SA || {};
   }
 
   /* Compute the active CAGED shape list for the current theory.
-   * Shapes = the five CAGED boxes for the key (one per root-string E/A/D/G/B,
-   * root at or below fret 13, fixed 5-fret width); `positions` is ordered
-   * root-first then ascending in pitch, ready for the "play up to the high e
-   * and come back" drill. */
+   * Scales use the five CAGED boxes for the key (one per root-string
+   * E/A/D/G/B, root at or below fret 13, fixed 5-fret width). Arpeggios use
+   * the four TrueFire-verified CAGED regions (G/E/A/D shapes) whose windows
+   * actually fit a chord, so every arpeggio shape is complete and natural.
+   * `positions` is ordered ready for the "play up to the high e and come
+   * back" drill. */
   function computeShapes() {
     if (!shapesEnabled()) return [];
+    if (state.tab === 'arpeggios') {
+      return T.arpeggioShapes(state.tuning, rootPc(), currentSemis());
+    }
     return T.scaleShapes(state.tuning, rootPc(), currentSemis(), state.shapeSpan);
   }
 

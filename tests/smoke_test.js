@@ -183,9 +183,47 @@ for (let pc = 0; pc < 12; pc++) {
 }
 check('all 12 keys produce exactly 5 CAGED boxes', allKeysOk, allKeysReason);
 
-/* arpeggio shapes work too (a 4-note arpeggio still fits every box) */
-const arpShape = T.scaleShapes('standard', 0, [0, 4, 7], 4);
-check('arpeggio produces shapes', arpShape.length > 0 && arpShape[0].positions.length >= 3);
+/* arpeggio shapes use the TrueFire-verified CAGED regions, NOT the scale boxes.
+ * Ground truth (TrueFire "Major 7th CAGED Neighborhood" — Cmaj7, root low-E f8):
+ *   G shape window frets 4–8, run B2 C3 E3 G3 B3 C4 E4 G4 B4 C5
+ *   = midi 47 48 52 55 59 60 64 67 71 72  (7 R 3 5 7 R 3 5 7 R)
+ * Hardcoded from the published fretboard, independent of the app's tables. */
+const arpShapes = T.arpeggioShapes('standard', 0, [0, 4, 7, 11]);
+check('Cmaj7 produces 4 CAGED arpeggio shapes', arpShapes.length === 4, arpShapes.length);
+const arpG = arpShapes.find(s => /G shape/.test(s.shortName));
+check('Cmaj7 has a G shape', !!arpG);
+if (arpG) {
+  check('Cmaj7 G shape anchored root E fret 8', arpG.anchorString === 0 && arpG.anchorFret === 8,
+    { s: arpG.anchorString, f: arpG.anchorFret });
+  check('Cmaj7 G shape window frets 4-8', arpG.minFret === 4 && arpG.maxFret === 8,
+    { lo: arpG.minFret, hi: arpG.maxFret });
+  const gtMidis = [47, 48, 52, 55, 59, 60, 64, 67, 71, 72];
+  check('Cmaj7 G shape run = TrueFire B C E G B C E G B C',
+    arpG.positions.map(p => p.midi).join(',') === gtMidis.join(','),
+    arpG.positions.map(p => p.midi));
+  /* the run must include the 7th BELOW the root (the neighborhood idea) */
+  check('Cmaj7 G shape starts below the root (includes the 7th)',
+    arpG.positions[0].midi < 48, arpG.positions[0].midi);
+  /* ascending, no duplicate pitches */
+  let asc = true, dup = false; const seen = {};
+  arpG.positions.forEach((p, i) => {
+    if (i && p.midi < arpG.positions[i - 1].midi) asc = false;
+    if (seen[p.midi]) dup = true; seen[p.midi] = true;
+  });
+  check('Cmaj7 G shape ascending', asc);
+  check('Cmaj7 G shape no duplicate pitches', !dup);
+}
+
+/* every key produces 4 complete arpeggio shapes for every arpeggio type */
+let arpAllOk = true, arpAllReason = '';
+for (const a of T.ARPEGGIOS) {
+  for (let pc = 0; pc < 12; pc++) {
+    const n = T.arpeggioShapes('standard', pc, a.semis).length;
+    if (n !== 4) { arpAllOk = false; arpAllReason = a.id + ' key pc' + pc + ' has ' + n; break; }
+  }
+  if (!arpAllOk) break;
+}
+check('all 24 arpeggios x 12 keys produce exactly 4 CAGED shapes', arpAllOk, arpAllReason);
 
 console.log(fails === 0 ? '\nALL TESTS PASSED' : `\n${fails} TEST(S) FAILED`);
 process.exit(fails === 0 ? 0 : 1);

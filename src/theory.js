@@ -710,6 +710,114 @@ window.SA = window.SA || {};
     return shapes;
   }
 
+  /* ---------- CAGED arpeggio shapes (TrueFire-verified) ----------
+   * Arpeggios do NOT use the scale's uniform 5-fret boxes: a 4-note chord
+   * cannot fill a 5-fret box on every root string, which produced sparse,
+   * awkward runs. Instead each arpeggio shape is one of the CAGED chord-shape
+   * REGIONS, using the fret window that guitar method books (TrueFire's CAGED
+   * "neighborhood" lessons) actually use for that region, relative to the
+   * root fret R on the region's root string:
+   *
+   *   G shape — root on low E, window [R-4, R]   (root at the top fret)
+   *   E shape — root on low E, window [R-1, R+2] (root near the bottom)
+   *   A shape — root on A,     window [R-1, R+2]
+   *   D shape — root on D,     window [R-1, R+3]
+   *
+   * When a window would run off the nut (lo < 0) it flips up to [R, R+width],
+   * exactly like the scale boxes. A region qualifies when its window holds
+   * EVERY chord tone (verified: all 24 arpeggio types × 12 keys qualify).
+   *
+   * The run is every chord tone in the window ordered ascending by pitch —
+   * including tones BELOW the root. This is the "neighborhood" idea: the
+   * Cmaj7 G-shape arpeggio starts on the B below the root (7 R 3 5 7 R 3 5 7 R),
+   * which is how the pattern is actually played, rather than the root-first
+   * subset the scale boxes produce. Duplicate-pitch unisons are dropped.
+   *
+   * Returns the same shape-object shape as `scaleShapes` (plus the region's
+   * CAGED name in `name`/`shortName`). */
+  var CAGED_ARP_REGIONS = [
+    { name: 'G shape', string: 0, lo: -4, hi: 0 },   /* root on low E, root at top */
+    { name: 'E shape', string: 0, lo: -1, hi: 2 },   /* root on low E, root low   */
+    { name: 'A shape', string: 1, lo: -1, hi: 2 },   /* root on A                  */
+    { name: 'D shape', string: 2, lo: -1, hi: 3 }    /* root on D                  */
+  ];
+
+  function arpeggioShapes(tuningId, rootPc, semis) {
+    var t = TUNINGS[tuningId] || TUNINGS.standard;
+    if (t === TUNINGS.bass) return [];            /* shapes are a guitar concept */
+    var maxFret = FRETS_GUITAR;
+    var rpc = ((rootPc % 12) + 12) % 12;
+    var pcSet = {};
+    var degreeOf = {};
+    semis.forEach(function (s, i) {
+      var pc = (rpc + ((s % 12) + 12) % 12) % 12;
+      pcSet[pc] = true;
+      if (degreeOf[pc] === undefined) degreeOf[pc] = i;
+    });
+    var needPcs = Object.keys(pcSet);
+
+    var shapes = [];
+    CAGED_ARP_REGIONS.forEach(function (reg) {
+      /* lowest root on the region's string at or below fret 13 */
+      var R = -1;
+      for (var f = 0; f <= CAGED_MAX_ROOT_FRET; f++) {
+        if ((t.pcs[reg.string] + f) % 12 === rpc) { R = f; break; }
+      }
+      if (R < 0) return;
+
+      var width = reg.hi - reg.lo;
+      var lo = R + reg.lo;
+      var hi = R + reg.hi;
+      if (lo < 0) { lo = R; hi = R + width; }     /* flip up off the nut */
+      if (hi > maxFret) return;
+
+      /* the window must hold every chord tone */
+      var covered = {};
+      for (var s2 = 0; s2 < t.pcs.length; s2++) {
+        for (var f2 = lo; f2 <= hi; f2++) {
+          var pcFull = (t.pcs[s2] + f2) % 12;
+          if (pcSet[pcFull]) covered[pcFull] = true;
+        }
+      }
+      if (!needPcs.every(function (pc) { return covered[pc]; })) return;
+
+      /* run: every chord tone in the window, ascending, unisons dropped */
+      var positions = [];
+      for (var s3 = 0; s3 < t.pcs.length; s3++) {
+        for (var f3 = lo; f3 <= hi; f3++) {
+          var pc = (t.pcs[s3] + f3) % 12;
+          if (!pcSet[pc]) continue;
+          positions.push({
+            string: s3, fret: f3, pc: pc,
+            midi: t.midis[s3] + f3,
+            degree: degreeOf[pc]
+          });
+        }
+      }
+      positions.sort(function (a, b) { return a.midi - b.midi || a.string - b.string; });
+      var kept = [];
+      var seenPitch = {};
+      positions.forEach(function (p) {
+        if (seenPitch[p.midi]) return;
+        seenPitch[p.midi] = true;
+        kept.push(p);
+      });
+
+      var an = STRING_NAMES[reg.string] + (R === 0 ? ' (open)' : ' fret ' + R);
+      shapes.push({
+        id: 'shape_' + shapes.length,
+        name: reg.name + ' — root on ' + an + ' (frets ' + lo + '–' + hi + ')',
+        shortName: reg.name + ' · root ' + an + ', frets ' + lo + '–' + hi,
+        anchorString: reg.string,
+        anchorFret: R,
+        minFret: lo,
+        maxFret: hi,
+        positions: kept
+      });
+    });
+    return shapes;
+  }
+
   /* ---------- exports ---------- */
   SA.Theory = {
     LETTERS: LETTERS,
@@ -738,6 +846,7 @@ window.SA = window.SA || {};
     pickPositions: pickPositions,
     chordPositions: chordPositions,
     scaleShapes: scaleShapes,
+    arpeggioShapes: arpeggioShapes,
     cagedSpans: cagedSpans,
     pcOfName: pcOfName
   };
