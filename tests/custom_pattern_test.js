@@ -33,7 +33,7 @@ function makeAudioStub(w) {
     resume() { return Promise.resolve(); }
     createGain() { return node({ gain: param(1) }); }
     createOscillator() { return node({ type: 'sine', frequency: param(440), detune: param(0) }); }
-    createBiquadFilter() { return node({ type: 'lowpass', frequency: param(350), Q: param(1) }); }
+    createBiquadFilter() { return node({ type: 'lowpass', frequency: param(350), Q: param(1), gain: param(0), detune: param(0) }); }
     createWaveShaper() { return node({ curve: null }); }
     createBufferSource() { return node({ buffer: null, playbackRate: param(1) }); }
     createBuffer(ch, len) { return { getChannelData: () => new Float32Array(len), length: len }; }
@@ -230,6 +230,42 @@ async function main() {
   check('reload restores belowRoot', st2.belowRoot === true, st2.belowRoot);
   check('reload restores droneTone', st2.droneTone === 'strings', st2.droneTone);
   check('restored pattern re-enables its UI (Clear visible)', w2.document.getElementById('customClearBtn').style.display !== 'none');
+
+  console.log('\n=== (6) Reset-to-defaults clears the new keys ===');
+  const w2d = w2.document;
+  const $2 = id => w2d.getElementById(id);
+  /* prime the transport so getEvents is wired, then stop */
+  $2('playBtn').click();
+  await wait(40);
+  $2('playBtn').click();
+  await wait(20);
+  /* mess up: enter + exit edit mode (pattern live), bounce tabs */
+  $2('customBtn').click();
+  check('reset test: edit mode active before reset', w2.SA.App.getState().patternEdit === true);
+  $2('customBtn').click(); /* Done — pattern live again */
+  w2d.querySelector('[data-tab="cycle"]').click();
+  await wait(30);
+  w2d.querySelector('[data-tab="scales"]').click();
+  await wait(30);
+  const stBefore = w2.SA.App.getState();
+  check('reset test: pattern live before reset', stBefore.customPatternScales && stBefore.customPatternScales.length >= 1);
+
+  $2('resetBtnScales').click();
+  const st3 = w2.SA.App.getState();
+  check('reset clears customPatternScales', st3.customPatternScales === null, st3.customPatternScales);
+  check('reset clears patternEdit', st3.patternEdit === false);
+  check('reset clears belowRoot', st3.belowRoot === false, st3.belowRoot);
+  check('reset restores default droneTone', st3.droneTone === 'saw', st3.droneTone);
+  check('reset UI: Clear hidden', $2('customClearBtn').style.display === 'none');
+  check('reset UI: shape selector re-enabled', $2('shapeSel').disabled === false);
+  check('reset UI: hint cleared', $2('customHint').textContent === '', JSON.stringify($2('customHint').textContent));
+  check('reset UI: belowRootCb unchecked', $2('belowRootCb').checked === false);
+  check('reset UI: droneToneSel back to saw', $2('droneToneSel').value === 'saw', $2('droneToneSel').value);
+  const saved2 = JSON.parse(store['sa_studio_settings_v1'] || '{}');
+  check('reset persists defaults',
+    saved2.customPatternScales === null && saved2.belowRoot === false && saved2.droneTone === 'saw', saved2);
+  const evsR = w2.SA.Audio.transport.getEvents(0).filter(e => e.chan === 'guitar');
+  check('reset loop falls back to shape/full-neck', evsR.length > 3, evsR.length);
   dom2.window.close();
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
