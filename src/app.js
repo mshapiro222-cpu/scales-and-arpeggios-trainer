@@ -921,6 +921,10 @@ window.SA = window.SA || {};
   function startPlayback() {
     A.ensureContext();
     loopCount = 0;
+    /* 'random' cycle orders are shuffled per loop index; the cache must not
+     * survive into the next playthrough, or every restart replays the same
+     * "random" progression (start() resets the loop index to 0). */
+    cycleOrderCache = {};
     A.transport.bpm = state.bpm;
     A.transport.swing = state.swing;
     A.transport.swingRatio = state.swingRatio;

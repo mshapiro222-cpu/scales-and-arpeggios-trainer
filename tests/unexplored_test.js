@@ -602,6 +602,54 @@ async function partG() {
   w.close();
 }
 
+/* ============================================================================
+ * PART H — 'random' cycle order is re-shuffled per playthrough
+ * ========================================================================== */
+async function partH() {
+  console.log('\n=== (H) Cycle random order freshness ===');
+  const { w, d, errors } = await boot(null);
+  const tr = () => w.SA.Audio.transport;
+
+  /* seeded LCG so every shuffle is deterministic (and different between runs) */
+  let s = 987654321;
+  w.Math.random = function () {
+    s = (s * 1103515245 + 12345) % 2147483648;
+    return s / 2147483648;
+  };
+
+  d.querySelector('[data-tab="cycle"]').click();
+  await wait(60);
+  setSel(w, d, 'cycleOrderSel', 'random');
+  setSel(w, d, 'cycleBarsSel', '1');
+
+  /* loop 0 = 7 chord windows of 4 beats (8 steps @ sub 2); identify each by
+   * its pitch-class set */
+  const loopPcs = () => {
+    const evs = tr().getEvents(0).filter(e => e.chan === 'guitar');
+    const groups = {};
+    evs.forEach(e => {
+      const g = Math.floor(e.step / 8);
+      (groups[g] = groups[g] || new Set()).add(e.midi % 12);
+    });
+    return Object.keys(groups).sort((a, b) => a - b)
+      .map(g => Array.from(groups[g]).sort((a, b) => a - b).join('.')).join('|');
+  };
+
+  d.getElementById('playBtn').click();
+  await pump(w, 0.2);
+  const seq1 = loopPcs();
+  d.getElementById('playBtn').click();      /* stop */
+  d.getElementById('playBtn').click();      /* restart — must re-shuffle */
+  await pump(w, 0.2);
+  const seq2 = loopPcs();
+  d.getElementById('playBtn').click();
+
+  check('H: loop 0 has 7 chord groups', seq1.split('|').length === 7, 'groups=' + seq1.split('|').length);
+  check('H: random order differs across playthroughs', seq1 !== seq2, seq1 + '  vs  ' + seq2);
+  check('H: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+  w.close();
+}
+
 /* ============================================================================ */
 (async function main() {
   console.log('Exploration suite — untested functionalities & corrupted settings');
@@ -614,6 +662,7 @@ async function partG() {
   if (run('E')) await partE();
   if (run('F')) await partF();
   if (run('G')) await partG();
+  if (run('H')) await partH();
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) {
     console.log('\nFAILURES:');
