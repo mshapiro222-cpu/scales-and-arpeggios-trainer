@@ -200,10 +200,11 @@ async function main() {
   state().metroOn = false;
   tr().metroOn = false;
 
-  /* ============ setup: user scenario — C major pentatonic, Root A f3, 5 frets ============ */
+  /* ============ setup: user scenario — C major pentatonic, Root A f3 ============
+   * v1.2.0: CAGED boxes are a fixed 5-fret width, so there is no span selector;
+   * the A-string-f3 box is the same 10-position run as before. */
   setSel('keySel', 'C');
   setSel('scaleSel', 'maj_pent');
-  setSel('shapeSpanSel', '5');
   const shapeLabel = selectShapeByName(/Root A fret 3,/);
   check('shape "Root A fret 3" selectable', !!shapeLabel, shapeLabel);
   await run(0.05, 0.05); /* let boards re-render */

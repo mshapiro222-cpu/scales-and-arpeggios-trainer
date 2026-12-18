@@ -180,7 +180,6 @@ async function main() {
 
   /* ============ T1: stale cache across stop -> reselect shape -> play ============ */
   setSel('scaleSel', 'ionian');
-  setSel('shapeSpanSel', '4');
   setSel('shapeSel', '2'); /* manual anchor for shape index 2 */
   let anchor2 = JSON.stringify(state().shapeSel);
   const r1 = await playAndCapture(500);
@@ -232,7 +231,6 @@ async function main() {
   /* ============ T4 (control): on-the-fly shape switch while RUNNING ============ */
   stopIfRunning();
   setSel('scaleSel', 'ionian');
-  setSel('shapeSpanSel', '4');
   setSel('shapeSel', '0');
   click('playBtn');
   const okT4a = await pumpUntil(() => !!tr()._eventsForLoop, 500);

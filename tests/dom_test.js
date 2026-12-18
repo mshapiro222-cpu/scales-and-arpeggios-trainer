@@ -112,12 +112,14 @@ setTimeout(() => {
     /* --- shape / position selectors --- */
     const shapeSel = d.getElementById('shapeSel');
     const shapeSel2 = d.getElementById('shapeSel2');
-    const spanSel = d.getElementById('shapeSpanSel');
     check('shapeSel exists', !!shapeSel);
     check('shapeSel has options', shapeSel && shapeSel.options.length >= 3, shapeSel ? shapeSel.options.length : -1);
     check('shapeSel2 exists', !!shapeSel2);
-    check('shapeSpanSel exists', !!spanSel);
-    check('span options are fret counts', spanSel && [...spanSel.options].every(o => /frets$/.test(o.text)));
+    /* v1.2.0: CAGED boxes are a fixed 5-fret width, so the span dropdown is
+     * gone by design — assert it is absent (a stray shapeSpanSel would mean
+     * the removal regressed). */
+    check('span dropdown removed (fixed 5-fret CAGED boxes)',
+      !d.getElementById('shapeSpanSel') && !d.getElementById('shapeSpanSel2'));
 
     /* --- fretboards rendered --- */
     const gBoard = d.getElementById('guitarBoard');

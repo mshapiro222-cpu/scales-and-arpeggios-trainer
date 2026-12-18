@@ -461,8 +461,8 @@ footer {
   </footer>
 
 <script>
-window.SA_VERSION = "1.1.4";
-window.SA_BUILDDATE = "2026-12-17 23:17";
+window.SA_VERSION = "1.2.0";
+window.SA_BUILDDATE = "2026-12-18 02:03";
 </script>
 <script>
 /* ============================================================
@@ -1038,33 +1038,48 @@ window.SA = window.SA || {};
     return pickPositions(tuningId, set, minFret, maxFret, true);
   }
 
-  /* ---------- CAGED-style shapes / positions ----------
-   * A "shape" is a compact fret window (a fixed number of frets, like the
-   * CAGED positions) that contains every tone of the scale or arpeggio,
-   * anchored on a root position on the two lowest strings (low E / A).
+  /* ---------- CAGED shapes / positions ----------
+   * A "shape" is one of the five CAGED boxes for the key: a fixed 5-fret
+   * window containing every tone of the scale or arpeggio, anchored on the
+   * root. There is one box per root-string (low E, A, D, G, B) — the high-e
+   * string's root is the low-E box an octave up, so it is not listed twice.
+   *
+   * Box construction (verified against the canonical C major G-shape:
+   * low-E f8, A 5-7-8, D 5-7, G 4-5-7, B 5-6-8, e 5-7-8):
+   *   - take the LOWEST root position on each root-string at or below
+   *     fret 13 (roots above fret 13 are pointless — the box would sit past
+   *     the useful part of the neck);
+   *   - the box is the 5-fret window [R-4, R] with the root at the TOP fret;
+   *     when R < 4 that window would run off the nut, so it flips to
+   *     [R, R+4] with the root at the bottom (the A-shape case);
+   *   - the box QUALIFIES when the full window holds every tone of the
+   *     scale/arpeggio (coverage is judged on the window, not the run);
+   *   - the playable RUN is the window's scale tones at or above the root's
+   *     pitch, ordered anchor-root-first then ascending — so the root is the
+   *     lowest note of the run (this is what makes the C major G-shape start
+   *     on low-E f8 rather than picking up the A3/B3 below it). For boxes
+   *     whose root sits high in the window the run is a subset of the window;
+   *     the fretboard still highlights the whole box.
+   *   - duplicate-pitch unisons are dropped (v1.1.2): when two positions
+   *     sound the SAME pitch the lower-string one is kept.
    *
    * Returns [{ id, name, anchorString, anchorFret, minFret, maxFret,
    *            positions: [{string, fret, pc, midi, degree}] }]
    *
-   * `positions` is ordered for playing: the anchor root FIRST, then every
-   * remaining tone ascending in pitch — so a drill can start on the root at
-   * the low E (or A) string, climb to the high e string, and return.
-   *
-   * v1.1.2: duplicate-pitch unisons are dropped — when two positions in the
-   * window sound the SAME pitch (e.g. G-string fret 7 and B-string fret 3
-   * are both D4), the lower-string one is kept and the other skipped. The
-   * kept order is ascending pitch; keeping the lower string preserves the
-   * standard box fingering (the higher position then plays the next distinct
-   * pitch). The anchor root is never dropped. */
-  var CAGED_SPANS = [3, 4, 5, 6];
+   * `span` is accepted for backwards compatibility but the CAGED box width is
+   * fixed at 5 frets; the argument is ignored. */
   var STRING_NAMES = ['E', 'A', 'D', 'G', 'B', 'e'];
+  var CAGED_BOX_WIDTH = 5;       /* every CAGED box spans 5 frets */
+  var CAGED_MAX_ROOT_FRET = 13;  /* never place a root above fret 13 */
 
-  function cagedSpans() { return CAGED_SPANS.slice(); }
+  /* The span dropdown is no longer meaningful (boxes are fixed width); kept
+   * as a single entry so existing UI code that reads cagedSpans() keeps
+   * working. */
+  function cagedSpans() { return [CAGED_BOX_WIDTH]; }
 
   function scaleShapes(tuningId, rootPc, semis, span) {
     var t = TUNINGS[tuningId] || TUNINGS.standard;
     if (t === TUNINGS.bass) return [];            /* shapes are a guitar concept */
-    span = Math.max(3, Math.min(8, span || 4));
     var maxFret = FRETS_GUITAR;
     var rpc = ((rootPc % 12) + 12) % 12;
     var pcSet = {};
@@ -1074,65 +1089,66 @@ window.SA = window.SA || {};
       pcSet[pc] = true;
       if (degreeOf[pc] === undefined) degreeOf[pc] = i;
     });
-
-    /* anchors: every root position on the two lowest strings */
-    var anchors = [];
-    for (var si = 0; si <= 1; si++) {
-      for (var f = 0; f <= maxFret; f++) {
-        if ((t.pcs[si] + f) % 12 === rpc) anchors.push({ string: si, fret: f });
-      }
-    }
+    var needPcs = Object.keys(pcSet);
 
     var shapes = [];
-    anchors.forEach(function (anchor, ai) {
-      var minFret = anchor.fret;
-      var hi = Math.min(maxFret, anchor.fret + span - 1);
+    /* one box per root-string E/A/D/G/B (indices 0..4); skip high e (5) */
+    for (var anchorString = 0; anchorString <= 4; anchorString++) {
+      /* lowest root on this string at or below fret 13 */
+      var R = -1;
+      for (var f = 0; f <= CAGED_MAX_ROOT_FRET; f++) {
+        if ((t.pcs[anchorString] + f) % 12 === rpc) { R = f; break; }
+      }
+      if (R < 0) continue;
+
+      /* window: root at top [R-4, R]; flip to [R, R+4] when R < 4 */
+      var lo = R - (CAGED_BOX_WIDTH - 1);
+      var hi = R;
+      if (lo < 0) { lo = R; hi = R + (CAGED_BOX_WIDTH - 1); }
+      if (hi > maxFret) continue;
+
+      var rootMidi = t.midis[anchorString] + R;
       var positions = [];
+      /* Coverage is judged on the FULL window (every scale tone that exists
+       * anywhere in the box), NOT on the below-root-filtered run. This is what
+       * lets the G-/B-string boxes qualify even though the playable run
+       * (root-and-up) is a subset of the window. */
+      var covered = {};
       for (var s2 = 0; s2 < t.pcs.length; s2++) {
-        /* On A-string-anchored shapes the low E string still participates,
-         * but only from the anchor fret up (keeps the root the lowest note
-         * of the shape, the way CAGED boxes are drawn). */
-        var loFret = (s2 === 0 && anchor.string === 1) ? anchor.fret : minFret;
-        for (var f2 = loFret; f2 <= hi; f2++) {
-          var pc = (t.pcs[s2] + f2) % 12;
+        for (var f2 = lo; f2 <= hi; f2++) {
+          var pcFull = (t.pcs[s2] + f2) % 12;
+          if (pcSet[pcFull]) covered[pcFull] = true;
+        }
+      }
+      /* the box must actually contain every tone of the scale/arpeggio */
+      var complete = needPcs.every(function (pc) { return covered[pc]; });
+      if (!complete) continue;
+
+      /* Build the playable run: scale tones in the window at or above the
+       * root's pitch, so the root is the lowest note of the run. */
+      for (var s3 = 0; s3 < t.pcs.length; s3++) {
+        for (var f3 = lo; f3 <= hi; f3++) {
+          var pc = (t.pcs[s3] + f3) % 12;
           if (!pcSet[pc]) continue;
-          var midi = t.midis[s2] + f2;
-          /* Keep the root the lowest note of the shape: on A-string-anchored
-           * shapes, low E notes that sit below the root are skipped (the way
-           * CAGED boxes are drawn / played). */
-          if (s2 === 0 && anchor.string === 1 && midi < t.midis[1] + anchor.fret) continue;
+          var midi = t.midis[s3] + f3;
+          if (midi < rootMidi) continue;
           positions.push({
-            string: s2, fret: f2, pc: pc,
+            string: s3, fret: f3, pc: pc,
             midi: midi,
             degree: degreeOf[pc]
           });
         }
       }
-      if (!positions.length) return;
-      /* Coverage filter: only offer shapes whose window can actually play the
-       * whole scale. A narrow window (e.g. span 3) cannot hold every pitch
-       * class of a 7-note scale, and presenting such partial boxes as
-       * "positions" would make drills play incomplete scales. When no window
-       * holds the full scale the list is empty and the app falls back to
-       * full-neck distribution (currentPositions/pickPositions). */
-      var covered = {};
-      positions.forEach(function (p) { covered[p.pc] = true; });
-      var complete = Object.keys(pcSet).every(function (pc) { return covered[pc]; });
-      if (!complete) return;
-      /* order: anchor root first, then ascending pitch */
+
+      /* order: anchor root first, then ascending pitch (string asc as tiebreak) */
       positions.sort(function (a, b) { return a.midi - b.midi || a.string - b.string; });
-      /* v1.1.2: drop duplicate-pitch unisons. When two positions sound the
-       * same pitch (e.g. G-str f7 and B-str f3 are both D4), keep the
-       * lower-string one and skip the other — the run then steps to the
-       * next distinct pitch instead of repeating the tone. The anchor root
-       * is registered first and never dropped, so a duplicate of the root
-       * pitch on another string (e.g. low-E C3 under an A-string C3 anchor)
-       * is the one skipped. */
+      /* drop duplicate-pitch unisons; the anchor root is registered first and
+       * never dropped, so a duplicate of the root pitch elsewhere is skipped. */
       var kept = [];
       var seenPitch = {};
       var anchorPos = null;
       positions.forEach(function (p) {
-        if (!anchorPos && p.string === anchor.string && p.fret === anchor.fret) anchorPos = p;
+        if (!anchorPos && p.string === anchorString && p.fret === R) anchorPos = p;
       });
       if (anchorPos) {
         seenPitch[anchorPos.midi] = true;
@@ -1145,25 +1161,19 @@ window.SA = window.SA || {};
         kept.push(p);
       });
       positions = kept;
-      var rootIdx = -1;
-      for (var i = 0; i < positions.length; i++) {
-        if (positions[i].string === anchor.string && positions[i].fret === anchor.fret) {
-          rootIdx = i; break;
-        }
-      }
-      if (rootIdx > 0) positions.unshift(positions.splice(rootIdx, 1)[0]);
-      var an = STRING_NAMES[anchor.string] + (anchor.fret === 0 ? ' (open)' : ' fret ' + anchor.fret);
+
+      var an = STRING_NAMES[anchorString] + (R === 0 ? ' (open)' : ' fret ' + R);
       shapes.push({
         id: 'shape_' + shapes.length,
-        name: 'Shape ' + (shapes.length + 1) + ' — root on ' + an + ' (frets ' + minFret + '–' + hi + ')',
-        shortName: 'Root ' + an + ', frets ' + minFret + '–' + hi,
-        anchorString: anchor.string,
-        anchorFret: anchor.fret,
-        minFret: minFret,
+        name: 'Shape ' + (shapes.length + 1) + ' — root on ' + an + ' (frets ' + lo + '–' + hi + ')',
+        shortName: 'Root ' + an + ', frets ' + lo + '–' + hi,
+        anchorString: anchorString,
+        anchorFret: R,
+        minFret: lo,
         maxFret: hi,
         positions: positions
       });
-    });
+    }
     return shapes;
   }
 
@@ -2305,10 +2315,15 @@ window.SA = window.SA || {};
           stroke: '#6b5d4f', 'stroke-width': f % 2 === 0 ? 1.4 : 1.1
         }));
       }
-      /* fret numbers */
+      /* fret numbers — the number for fret f belongs at the CENTRE of fret f's
+       * cell, i.e. labelW + (f - 0.5) * cellW (the same convention cellX() and
+       * the inlay dots use). The old code drew it at x + cellW/2 where
+       * x = labelW + f*cellW, which is the centre of fret f+1's cell — every
+       * number was shifted one fret too high. */
       if (f > 0) {
         var num = el('text', {
-          x: x + this.cellW / 2, y: this.padTop + (this.strings.length - 1) * this.stringGap + 24,
+          x: this.labelW + (f - 0.5) * this.cellW,
+          y: this.padTop + (this.strings.length - 1) * this.stringGap + 24,
           'text-anchor': 'middle', class: 'fb-fretnum'
         });
         num.textContent = f;
@@ -2570,7 +2585,7 @@ window.SA = window.SA || {};
     shapeMode: 'auto',           /* auto | off | manual (scales/arpeggios tabs) */
     shapeFret: 0,                /* selected position, low-string root fret (auto mode) */
     shapeSel: { string: 0, fret: 0 }, /* manual shape anchor */
-    shapeSpan: 4,                /* width of the shape window in frets */
+    shapeSpan: 4,                /* (legacy) CAGED boxes are fixed 5-fret; kept for saved-settings compat */
     minFret: 0,
     maxFret: 22,
     hideOutside: false,
@@ -2685,10 +2700,11 @@ window.SA = window.SA || {};
       state.shapeMode !== 'off' && state.tuning !== 'bass';
   }
 
-  /* Compute the active CAGED-style shape list for the current theory.
-   * Shapes = compact fret windows anchored on root positions on the two
-   * lowest strings; `positions` is ordered root-first then ascending in
-   * pitch, ready for the "play up to the high e and come back" drill. */
+  /* Compute the active CAGED shape list for the current theory.
+   * Shapes = the five CAGED boxes for the key (one per root-string E/A/D/G/B,
+   * root at or below fret 13, fixed 5-fret width); `positions` is ordered
+   * root-first then ascending in pitch, ready for the "play up to the high e
+   * and come back" drill. */
   function computeShapes() {
     if (!shapesEnabled()) return [];
     return T.scaleShapes(state.tuning, rootPc(), currentSemis(), state.shapeSpan);
@@ -4013,18 +4029,6 @@ window.SA = window.SA || {};
     shapeBox.appendChild(el('label', { text: 'Shape / Position' }));
     var shapeRow = el('div', { class: 'shape-row' });
     shapeRow.appendChild(el('select', { id: 'shapeSel' }));
-    var spanSel = el('select', { id: 'shapeSpanSel' });
-    T.cagedSpans().forEach(function (sp) {
-      spanSel.appendChild(el('option', { value: String(sp), text: sp + ' frets' }));
-    });
-    spanSel.value = String(state.shapeSpan);
-    spanSel.addEventListener('change', function () {
-      state.shapeSpan = +spanSel.value;
-      state.shapeMode = 'manual';
-      onShapeChange();
-      saveSettings();
-    });
-    shapeRow.appendChild(spanSel);
     shapeBox.appendChild(shapeRow);
     scalesTop.appendChild(shapeBox);
     var resetBox = el('div', { class: 'selector-box' });
@@ -4058,18 +4062,6 @@ window.SA = window.SA || {};
     shapeBox2.appendChild(el('label', { text: 'Shape / Position' }));
     var shapeRow2 = el('div', { class: 'shape-row' });
     shapeRow2.appendChild(el('select', { id: 'shapeSel2' }));
-    var spanSel2 = el('select', { id: 'shapeSpanSel2' });
-    T.cagedSpans().forEach(function (sp) {
-      spanSel2.appendChild(el('option', { value: String(sp), text: sp + ' frets' }));
-    });
-    spanSel2.value = String(state.shapeSpan);
-    spanSel2.addEventListener('change', function () {
-      state.shapeSpan = +spanSel2.value;
-      state.shapeMode = 'manual';
-      onShapeChange();
-      saveSettings();
-    });
-    shapeRow2.appendChild(spanSel2);
     shapeBox2.appendChild(shapeRow2);
     arpsTop.appendChild(shapeBox2);
     var resetBox2 = el('div', { class: 'selector-box' });

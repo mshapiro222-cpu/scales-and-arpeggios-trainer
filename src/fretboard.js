@@ -143,10 +143,15 @@ window.SA = window.SA || {};
           stroke: '#6b5d4f', 'stroke-width': f % 2 === 0 ? 1.4 : 1.1
         }));
       }
-      /* fret numbers */
+      /* fret numbers — the number for fret f belongs at the CENTRE of fret f's
+       * cell, i.e. labelW + (f - 0.5) * cellW (the same convention cellX() and
+       * the inlay dots use). The old code drew it at x + cellW/2 where
+       * x = labelW + f*cellW, which is the centre of fret f+1's cell — every
+       * number was shifted one fret too high. */
       if (f > 0) {
         var num = el('text', {
-          x: x + this.cellW / 2, y: this.padTop + (this.strings.length - 1) * this.stringGap + 24,
+          x: this.labelW + (f - 0.5) * this.cellW,
+          y: this.padTop + (this.strings.length - 1) * this.stringGap + 24,
           'text-anchor': 'middle', class: 'fb-fretnum'
         });
         num.textContent = f;

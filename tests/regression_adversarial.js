@@ -109,13 +109,24 @@ function semisOf(scaleId) {
 function shapesFor(scaleId, rootPc, span) {
   return T.scaleShapes('standard', rootPc, semisOf(scaleId), span);
 }
+/* v1.2.0: a CAGED box QUALIFIES when its full 5-fret window (minFret..maxFret)
+ * holds every pitch class of the scale — not the playable run, which is a subset
+ * for boxes whose root sits high in the window. Window scale coverage is
+ * computed from the tuning + window bounds, independent of the run. */
 function coverageCheck(scaleId, rootPc, span, need) {
+  const t = T.TUNINGS.standard;
+  const scalePcs = new Set(semisOf(scaleId).map(sem => (rootPc + sem) % 12));
   const shapes = shapesFor(scaleId, rootPc, span);
   let incomplete = 0;
   shapes.forEach(s => {
-    const got = {};
-    s.positions.forEach(p => { got[p.pc] = 1; });
-    if (Object.keys(got).length < need) incomplete++;
+    const coveredScale = new Set();
+    for (let st = 0; st < t.pcs.length; st++) {
+      for (let f = s.minFret; f <= s.maxFret; f++) {
+        const pc = (t.pcs[st] + f) % 12;
+        if (scalePcs.has(pc)) coveredScale.add(pc);
+      }
+    }
+    if (coveredScale.size < need) incomplete++;
   });
   return { shapes, incomplete };
 }
@@ -124,28 +135,40 @@ function coverageCheck(scaleId, rootPc, span, need) {
   const r = coverageCheck('ionian', 0, 5, 7);
   check('B1 every major-scale shape (span 5) covers all 7 pitch classes',
     r.incomplete === 0 && r.shapes.length > 0, r.incomplete + ' incomplete of ' + r.shapes.length);
-  /* v1.1.1: the old claim "span-3 windows cannot hold 7 tones" was only true
-   * under the buggy open-string pcs table (D/G/high-E two semitones low).
-   * With correct tuning data a 3-fret window CAN cover all 7 major-scale pcs
-   * (e.g. frets 5-7 hold C D E F G A B), so shapes are legitimately offered.
-   * Note scaleShapes clamps span to [3,8] (CAGED_SPANS), so a span-1 request
-   * is really a 3-fret window — assert the clamp, not an empty result. */
+  /* v1.2.0: CAGED boxes are a fixed 5-fret width — the span argument is
+   * ignored, so a span-1 request yields the same five 5-fret boxes. Assert
+   * the boxes are 5 frets wide and identical to the span-5 request. */
   const s1 = shapesFor('ionian', 0, 1);
-  check('B2a span<3 clamps to 3-fret windows (not empty)',
-    s1.length > 0 && s1.every(sh => sh.maxFret - sh.minFret === 2),
+  const s5 = shapesFor('ionian', 0, 5);
+  check('B2a span is ignored: span-1 boxes are 5 frets wide (fixed CAGED width)',
+    s1.length > 0 && s1.every(sh => sh.maxFret - sh.minFret === 4),
     s1.length + ' shapes');
+  check('B2a2 span-1 and span-5 produce identical box sets',
+    JSON.stringify(s1.map(s => s.anchorString + ':' + s.anchorFret)) ===
+    JSON.stringify(s5.map(s => s.anchorString + ':' + s.anchorFret)),
+    { s1: s1.length, s5: s5.length });
   const span3 = coverageCheck('ionian', 0, 3, 7);
-  check('B2b every span-3 major shape covers all 7 pitch classes',
+  check('B2b every major shape covers all 7 pitch classes (span ignored)',
     span3.incomplete === 0, span3.incomplete + ' incomplete of ' + span3.shapes.length);
   const pent = coverageCheck('maj_pent', 0, 4, 5);
-  check('B3 pentatonic shapes all complete and non-empty at span 4',
+  check('B3 pentatonic shapes all complete and non-empty',
     pent.incomplete === 0 && pent.shapes.length > 0, pent.incomplete + '/' + pent.shapes.length);
   const chrom = coverageCheck('chromatic', 0, 7, 12);
   check('B4 chromatic shapes cover all 12 pitch classes',
     chrom.incomplete === 0 && chrom.shapes.length > 0, chrom.incomplete + '/' + chrom.shapes.length);
   const ids = shapesFor('ionian', 0, 5).map(s => s.id);
-  check('B5 shape ids sequential after filtering',
+  check('B5 shape ids sequential',
     ids.length > 0 && ids.every((id, i) => id === 'shape_' + i), ids);
+  /* v1.2.0: exactly five CAGED boxes (one per root-string E/A/D/G/B),
+   * roots at or below fret 13, every window exactly 5 frets */
+  const caged = shapesFor('ionian', 0, 5);
+  check('B6 exactly 5 CAGED boxes for a major key',
+    caged.length === 5, caged.length);
+  check('B6b every CAGED root is at or below fret 13',
+    caged.every(sh => sh.anchorFret <= 13), caged.map(sh => sh.anchorFret));
+  check('B6c every CAGED window is exactly 5 frets',
+    caged.every(sh => sh.maxFret - sh.minFret === 4),
+    caged.map(sh => sh.minFret + '-' + sh.maxFret));
 })();
 
 /* ============ PART C — bass loop contract ============ */

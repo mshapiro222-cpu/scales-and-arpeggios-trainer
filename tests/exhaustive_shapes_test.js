@@ -1,19 +1,27 @@
 /* ============================================================
- * exhaustive_shapes_test.js — exhaustive scaleShapes sweep (follow-up
- * improvement #6). The second-pass review only checked ionian/span-5;
- * this sweeps the full contract space:
+ * exhaustive_shapes_test.js — exhaustive scaleShapes sweep.
  *
- *   4 tunings (standard/eb/dropd/bass) x 12 roots x 20 scales x spans 3-8
- *   = 5,760 invocations, each checked against an independent oracle
- *   reproducing the documented scaleShapes contract:
+ * v1.2.0: scaleShapes returns the five CAGED boxes for the key.
+ * This sweep checks the full contract space:
  *
+ *   4 tunings (standard/eb/dropd/bass) x 12 roots x 20 scales
+ *   (span argument is now ignored — boxes are fixed 5-fret — but
+ *    still swept to prove the parameter no longer changes output)
+ *
+ * Documented CAGED contract (v1.2.0):
  *   - bass tuning always returns [] (shapes are a guitar concept)
- *   - anchors: root positions on the two lowest strings, frets 0..FRETS
- *   - window: [anchor.fret, min(FRETS, anchor.fret + span - 1)]
- *   - collect scale notes in window; on A-string-anchored shapes skip
- *     low-E notes below the root (documented CAGED-box rule)
- *   - coverage filter: drop shapes that can't play every scale pc (D3)
- *   - sort: ascending midi, ties by string; anchor root moved to front
+ *   - one box per root-string E/A/D/G/B (indices 0..4); the high-e
+ *     string's root is the low-E box an octave up, so it is not listed
+ *   - the box uses the LOWEST root position on that string at or below
+ *     fret 13 (roots above fret 13 are pointless)
+ *   - window: [R-4, R] with the root at the TOP fret; when R < 4 the
+ *     window flips to [R, R+4] with the root at the bottom (A-shape)
+ *   - positions: every scale tone in the window whose midi is >= the
+ *     root's midi (notes below the root are excluded so the root is the
+ *     lowest note of the run)
+ *   - ordering: anchor root first, then ascending midi (string asc tiebreak)
+ *   - duplicate-pitch unisons dropped (v1.1.2); the anchor root is never dropped
+ *   - coverage filter: a box that cannot reach every scale pc is dropped
  *   - shape fields: anchorString/anchorFret/minFret/maxFret/positions
  *
  * Per-shape invariants checked:
@@ -21,14 +29,11 @@
  *   V2 every position: pc in scale set, midi == tuning.midis[string]+fret,
  *      degree == first semitone index producing that pc
  *   V3 root is positions[0] and is the lowest-midi position
- *   V4 completeness: every scale note in the window is present, except the
- *      documented A-anchor low-E skip, except positions dropped as
- *      duplicate-pitch unisons (v1.1.2)
+ *   V4 completeness: actual positions == oracle positions
  *   V5 ordering matches the documented sort (midi asc, string asc, root first)
- *   V6 anchor fields consistent with window computation
- *   V7 anchors unique across shapes; shape count <= anchor count
- *   V8 empty result <=> no window covers the full scale (fallback contract)
- *   V9 (v1.1.2) no two positions share a midi (no repeated tone in a run)
+ *   V6 anchor/window fields consistent (window exactly 5 frets, root <= 13)
+ *   V7 anchors unique across shapes; at most 5 shapes
+ *   V9 no two positions share a midi (no repeated tone in a run)
  *
  * Run: node tests/exhaustive_shapes_test.js
  * ============================================================ */
@@ -44,8 +49,10 @@ const T = window.SA.Theory;
 const TUNINGS = T.TUNINGS;
 const FRETS = T.FRETS_GUITAR;
 const SCALES = T.SCALES;
-const SPANS = [3, 4, 5, 6, 7, 8];
+const SPANS = [3, 4, 5, 6, 7, 8];   /* swept to prove span no longer matters */
 const TUNING_IDS = ['standard', 'eb', 'dropd', 'bass'];
+const BOX_WIDTH = 5;
+const MAX_ROOT_FRET = 13;
 
 let invocations = 0, checks = 0, violations = 0;
 const samples = [];          /* first few violations, for the report */
@@ -56,11 +63,13 @@ function viol(tag, msg) {
   if (samples.length < 12) samples.push(tag + ': ' + msg);
 }
 
-/* ---- independent oracle for one (tuning, root, scale, span) ---- */
-function oracle(tuningId, root, semis, span) {
+/* ---- independent oracle for one (tuning, root, scale) ----
+ * Mirrors the documented CAGED contract, written independently of theory.js.
+ * Coverage is judged on the FULL window; the returned run is the window's
+ * scale tones at or above the root's pitch. */
+function oracle(tuningId, root, semis) {
   const t = TUNINGS[tuningId];
   if (tuningId === 'bass') return [];            /* documented: guitar only */
-  span = Math.max(3, Math.min(8, span));
   const rpc = ((root % 12) + 12) % 12;
   const pcSet = {};
   const degreeOf = {};
@@ -71,37 +80,51 @@ function oracle(tuningId, root, semis, span) {
   });
   const allPcs = Object.keys(pcSet);
 
-  const anchors = [];
-  for (let si = 0; si <= 1; si++) {
-    for (let f = 0; f <= FRETS; f++) {
-      if ((t.pcs[si] + f) % 12 === rpc) anchors.push({ string: si, fret: f });
-    }
-  }
-
   const shapes = [];
-  for (const anchor of anchors) {
-    const hi = Math.min(FRETS, anchor.fret + span - 1);
-    let positions = [];
+  /* one box per root-string E/A/D/G/B (indices 0..4) */
+  for (let anchorString = 0; anchorString <= 4; anchorString++) {
+    /* lowest root on this string at or below fret 13 */
+    let R = -1;
+    for (let f = 0; f <= MAX_ROOT_FRET; f++) {
+      if ((t.pcs[anchorString] + f) % 12 === rpc) { R = f; break; }
+    }
+    if (R < 0) continue;
+
+    /* window: root at top [R-4, R]; flip to [R, R+4] when R < 4 */
+    let lo = R - (BOX_WIDTH - 1);
+    let hi = R;
+    if (lo < 0) { lo = R; hi = R + (BOX_WIDTH - 1); }
+    if (hi > FRETS) continue;
+
+    /* coverage on the FULL window (validity) */
+    const coveredFull = {};
     for (let s2 = 0; s2 < t.pcs.length; s2++) {
-      for (let f2 = anchor.fret; f2 <= hi; f2++) {
+      for (let f2 = lo; f2 <= hi; f2++) {
         const pc = (t.pcs[s2] + f2) % 12;
-        if (!pcSet[pc]) continue;
-        const midi = t.midis[s2] + f2;
-        /* documented skip: A-string anchors omit low-E notes below the root */
-        if (s2 === 0 && anchor.string === 1 && midi < t.midis[1] + anchor.fret) continue;
-        positions.push({ string: s2, fret: f2, pc, midi, degree: degreeOf[pc] });
+        if (pcSet[pc]) coveredFull[pc] = true;
       }
     }
-    if (!positions.length) continue;
-    const covered = {};
-    positions.forEach(p => { covered[p.pc] = true; });
-    const complete = allPcs.every(pc => covered[pc]);
-    if (!complete) continue;                     /* D3 coverage filter */
+    const complete = allPcs.every(pc => coveredFull[pc]);
+    if (!complete) continue;
+
+    /* the playable run: window tones at or above the root's pitch */
+    const rootMidi = t.midis[anchorString] + R;
+    let positions = [];
+    for (let s3 = 0; s3 < t.pcs.length; s3++) {
+      for (let f3 = lo; f3 <= hi; f3++) {
+        const pc = (t.pcs[s3] + f3) % 12;
+        if (!pcSet[pc]) continue;
+        const midi = t.midis[s3] + f3;
+        if (midi < rootMidi) continue;
+        positions.push({ string: s3, fret: f3, pc, midi, degree: degreeOf[pc] });
+      }
+    }
+
+    /* order: root first, then ascending midi (string asc tiebreak) */
     positions.sort((a, b) => a.midi - b.midi || a.string - b.string);
-    /* v1.1.2: drop duplicate-pitch unisons (anchor registered first, never dropped) */
     const kept = [];
     const seenPitch = {};
-    const anchorPos = positions.find(p => p.string === anchor.string && p.fret === anchor.fret);
+    const anchorPos = positions.find(p => p.string === anchorString && p.fret === R);
     if (anchorPos) { seenPitch[anchorPos.midi] = true; kept.push(anchorPos); }
     for (const p of positions) {
       if (p === anchorPos) continue;
@@ -109,22 +132,19 @@ function oracle(tuningId, root, semis, span) {
       seenPitch[p.midi] = true;
       kept.push(p);
     }
-    positions = kept;
-    let rootIdx = positions.findIndex(p => p.string === anchor.string && p.fret === anchor.fret);
-    if (rootIdx > 0) positions.unshift(positions.splice(rootIdx, 1)[0]);
     shapes.push({
-      anchorString: anchor.string,
-      anchorFret: anchor.fret,
-      minFret: anchor.fret,
+      anchorString: anchorString,
+      anchorFret: R,
+      minFret: lo,
       maxFret: hi,
-      positions
+      positions: kept
     });
   }
   return shapes;
 }
 
 /* ---- per-shape invariant checks ---- */
-function checkShape(tag, shape, t, semis, rpc, span) {
+function checkShape(tag, shape, t, semis, rpc) {
   checks++;
   const pos = shape.positions;
   /* V1 */
@@ -160,17 +180,18 @@ function checkShape(tag, shape, t, semis, rpc, span) {
   if (pos[0].midi !== minMidi)
     return viol(tag, 'V3 root not lowest: ' + pos[0].midi + ' vs ' + minMidi);
   /* V5 ordering (after root-first adjustment) */
-  const rest = pos.slice(1);
   for (let i = 1; i < pos.length; i++) {
     if (pos[i - 1].midi > pos[i].midi)
       return viol(tag, 'V5 order broken at index ' + i);
     if (pos[i - 1].midi === pos[i].midi && pos[i - 1].string > pos[i].string && i > 1)
       return viol(tag, 'V5 tie order broken at index ' + i);
   }
-  /* V6 anchor fields */
-  if (shape.minFret !== shape.anchorFret)
-    return viol(tag, 'V6 minFret != anchorFret');
-  /* V9 (v1.1.2) no repeated pitch anywhere in the shape */
+  /* V6 anchor/window fields: window exactly 5 frets, root <= 13 */
+  if (shape.maxFret - shape.minFret !== BOX_WIDTH - 1)
+    return viol(tag, 'V6 window not 5 frets: ' + shape.minFret + '-' + shape.maxFret);
+  if (shape.anchorFret > MAX_ROOT_FRET)
+    return viol(tag, 'V6 root above fret 13: ' + shape.anchorFret);
+  /* V9 no repeated pitch anywhere in the shape */
   const midisSeen = {};
   for (const p of pos) {
     if (midisSeen[p.midi])
@@ -178,65 +199,25 @@ function checkShape(tag, shape, t, semis, rpc, span) {
         ' (also at earlier position)');
     midisSeen[p.midi] = true;
   }
-  const expectedMax = Math.min(FRETS, shape.anchorFret + span - 1);
-  if (shape.maxFret !== expectedMax)
-    return viol(tag, 'V6 maxFret ' + shape.maxFret + ' != ' + expectedMax);
 }
 
-/* ---- completeness oracle (V4): actual positions == expected positions ---- */
-function checkCompleteness(tag, shape, t, semis, rpc, span) {
-  const expected = oracle2(t, semis, rpc, shape.anchorString, shape.anchorFret, span);
+/* ---- completeness check (V4): actual positions == oracle positions ---- */
+function checkCompleteness(tag, shape, oracleShape) {
   checks++;
   const key = p => p.string + ':' + p.fret;
   const gotKeys = shape.positions.map(key).sort().join('|');
-  const expKeys = expected.positions.map(key).sort().join('|');
+  const expKeys = oracleShape.positions.map(key).sort().join('|');
   if (gotKeys !== expKeys) {
     const got = new Set(shape.positions.map(key));
-    const exp = new Set(expected.positions.map(key));
+    const exp = new Set(oracleShape.positions.map(key));
     const missing = [...exp].filter(k => !got.has(k));
     const extra = [...got].filter(k => !exp.has(k));
     viol(tag, 'V4 completeness mismatch (missing ' + missing.join(',') + ' extra ' + extra.join(',') + ')');
   }
 }
 
-/* positions for one anchor, unsorted (oracle helper) */
-function oracle2(t, semis, rpc, anchorString, anchorFret, span) {
-  const hi = Math.min(FRETS, anchorFret + span - 1);
-  const pcSet = {};
-  const degreeOf = {};
-  semis.forEach((s, i) => {
-    const pc = (rpc + ((s % 12) + 12) % 12) % 12;
-    pcSet[pc] = true;
-    if (degreeOf[pc] === undefined) degreeOf[pc] = i;
-  });
-  const positions = [];
-  for (let s2 = 0; s2 < t.pcs.length; s2++) {
-    for (let f2 = anchorFret; f2 <= hi; f2++) {
-      const pc = (t.pcs[s2] + f2) % 12;
-      if (!pcSet[pc]) continue;
-      const midi = t.midis[s2] + f2;
-      if (s2 === 0 && anchorString === 1 && midi < t.midis[1] + anchorFret) continue;
-      positions.push({ string: s2, fret: f2, pc, midi, degree: degreeOf[pc] });
-    }
-  }
-  /* v1.1.2: dedup duplicate pitches (anchor registered first, never dropped) */
-  positions.sort((a, b) => a.midi - b.midi || a.string - b.string);
-  const kept = [];
-  const seenPitch = {};
-  const anchorPos = positions.find(p => p.string === anchorString && p.fret === anchorFret);
-  if (anchorPos) { seenPitch[anchorPos.midi] = true; kept.push(anchorPos); }
-  for (const p of positions) {
-    if (p === anchorPos) continue;
-    if (seenPitch[p.midi]) continue;
-    seenPitch[p.midi] = true;
-    kept.push(p);
-  }
-  return { positions: kept };
-}
-
 /* ---- main sweep ---- */
 for (const tuningId of TUNING_IDS) {
-  const t = TUNINGS[tuningId];
   for (let root = 0; root < 12; root++) {
     for (const scale of SCALES) {
       for (const span of SPANS) {
@@ -257,7 +238,7 @@ for (const tuningId of TUNING_IDS) {
           continue;
         }
 
-        const expected = oracle(tuningId, root, scale.semis, span);
+        const expected = oracle(tuningId, root, scale.semis);
         checks++;
         if (shapes.length !== expected.length) {
           viol(tag, 'shape count ' + shapes.length + ' != expected ' + expected.length);
@@ -266,20 +247,22 @@ for (const tuningId of TUNING_IDS) {
         combosWithShapes++;
         shapesSeen += shapes.length;
 
-        /* V7 unique anchors */
+        /* V7 unique anchors; at most 5 shapes */
         const anchorKeys = shapes.map(s => s.anchorString + ':' + s.anchorFret);
         checks++;
         if (new Set(anchorKeys).size !== anchorKeys.length)
           viol(tag, 'V7 duplicate anchors');
         checks++;
-        if (shapes.length !== expected.length) { /* already reported */ } else {
+        if (shapes.length > 5) viol(tag, 'V7 more than 5 shapes: ' + shapes.length);
+
+        if (shapes.length === expected.length) {
           /* match each actual shape to its expected counterpart by anchor */
           for (const shape of shapes) {
             const exp = expected.find(e =>
               e.anchorString === shape.anchorString && e.anchorFret === shape.anchorFret);
             if (!exp) { viol(tag, 'unexpected anchor ' + shape.anchorString + ':' + shape.anchorFret); continue; }
-            checkShape(tag, shape, t, scale.semis, ((root % 12) + 12) % 12, span);
-            checkCompleteness(tag, shape, t, scale.semis, ((root % 12) + 12) % 12, span);
+            checkShape(tag, shape, TUNINGS[tuningId], scale.semis, ((root % 12) + 12) % 12);
+            checkCompleteness(tag, shape, exp);
           }
         }
       }

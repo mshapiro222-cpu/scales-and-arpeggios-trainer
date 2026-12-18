@@ -128,12 +128,34 @@ check('2-bar loop spans 16 steps', loop.length > 0 && Math.max(...loop.map(e => 
 /* swung 8th: on-beat at 0, off-beat at ratio*beat; verify ratios used */
 check('swing ratio bounds', 0.5 < 2 / 3 && 2 / 3 < 0.75);
 
-/* --- CAGED shape / position system --- */
-check('cagedSpans returns fret spans', Array.isArray(T.cagedSpans()) && T.cagedSpans().length >= 2);
+/* --- CAGED shape / position system ---
+ * v1.2.0: shapes are the five CAGED boxes for the key — one per root-string
+ * (E/A/D/G/B), root at or below fret 13, fixed 5-fret width. Ground truth is
+ * the user's verified C major "G shape" (root low-E f8):
+ *   low E: 8 · A: 5-7-8 · D: 5-7 · G: 4-5-7 · B: 5-6-8 · high e: 5-7-8
+ */
+check('cagedSpans is the fixed 5-fret box width',
+  Array.isArray(T.cagedSpans()) && T.cagedSpans().length === 1 && T.cagedSpans()[0] === 5,
+  T.cagedSpans());
 const caged = T.scaleShapes('standard', 0, [0, 2, 4, 5, 7, 9, 11], 4);
-check('C major produces shapes', caged.length > 0, caged.length);
+check('C major produces 5 CAGED boxes', caged.length === 5, caged.length);
 check('bass tuning produces no shapes', T.scaleShapes('bass', 0, [0, 2, 4, 5, 7, 9, 11], 4).length === 0);
-/* every shape: root first, ascending afterwards, root is the lowest note */
+
+/* ground truth: the C major G shape = the box anchored on low-E fret 8,
+ * window frets 4-8, played E8 A5 A7 A8 D5 D7 G4 G5 G7 B5 B6 B8 e5 e7 e8 */
+const gShape = caged.find(sh => sh.anchorString === 0 && sh.anchorFret === 8);
+check('C major G shape exists (low-E root f8)', !!gShape);
+if (gShape) {
+  check('G shape window is frets 4-8', gShape.minFret === 4 && gShape.maxFret === 8,
+    gShape.minFret + '-' + gShape.maxFret);
+  const SN = ['E', 'A', 'D', 'G', 'B', 'e'];
+  const gt = gShape.positions.map(p => SN[p.string] + p.fret).join(' ');
+  check('G shape note sequence matches user ground truth',
+    gt === 'E8 A5 A7 A8 D5 D7 G4 G5 G7 B5 B6 B8 e5 e7 e8', gt);
+}
+
+/* every shape: root first, ascending afterwards, root is the lowest note,
+ * all notes are scale tones, window is exactly 5 frets, root fret <= 13 */
 let shapeOk = true, shapeReason = '';
 caged.forEach(sh => {
   const ps = sh.positions;
@@ -145,19 +167,23 @@ caged.forEach(sh => {
     if (ps[i].midi < ps[i - 1].midi) { shapeOk = false; shapeReason = 'not ascending in ' + sh.id; break; }
   }
   if (ps.some(p => p.midi < ps[0].midi)) { shapeOk = false; shapeReason = 'root not lowest in ' + sh.id; }
-  /* all notes must be scale tones */
   if (ps.some(p => ![0, 2, 4, 5, 7, 9, 11].includes(p.pc))) {
     shapeOk = false; shapeReason = 'non-scale tone in ' + sh.id;
   }
+  if (sh.maxFret - sh.minFret !== 4) { shapeOk = false; shapeReason = 'window not 5 frets in ' + sh.id; }
+  if (sh.anchorFret > 13) { shapeOk = false; shapeReason = 'root above fret 13 in ' + sh.id; }
 });
-check('shapes: root-first, ascending, root lowest, all scale tones', shapeOk, shapeReason);
-/* every key produces at least one shape */
-let allKeysOk = true;
+check('shapes: root-first, ascending, root lowest, scale tones, 5-fret, root<=13', shapeOk, shapeReason);
+
+/* every key produces exactly 5 CAGED boxes */
+let allKeysOk = true, allKeysReason = '';
 for (let pc = 0; pc < 12; pc++) {
-  if (T.scaleShapes('standard', pc, [0, 2, 4, 5, 7, 9, 11], 5).length === 0) allKeysOk = false;
+  const n = T.scaleShapes('standard', pc, [0, 2, 4, 5, 7, 9, 11], 5).length;
+  if (n !== 5) { allKeysOk = false; allKeysReason = 'key pc' + pc + ' has ' + n; break; }
 }
-check('all 12 keys produce shapes', allKeysOk);
-/* arpeggio shapes work too */
+check('all 12 keys produce exactly 5 CAGED boxes', allKeysOk, allKeysReason);
+
+/* arpeggio shapes work too (a 4-note arpeggio still fits every box) */
 const arpShape = T.scaleShapes('standard', 0, [0, 4, 7], 4);
 check('arpeggio produces shapes', arpShape.length > 0 && arpShape[0].positions.length >= 3);
 

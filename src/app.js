@@ -27,7 +27,7 @@ window.SA = window.SA || {};
     shapeMode: 'auto',           /* auto | off | manual (scales/arpeggios tabs) */
     shapeFret: 0,                /* selected position, low-string root fret (auto mode) */
     shapeSel: { string: 0, fret: 0 }, /* manual shape anchor */
-    shapeSpan: 4,                /* width of the shape window in frets */
+    shapeSpan: 4,                /* (legacy) CAGED boxes are fixed 5-fret; kept for saved-settings compat */
     minFret: 0,
     maxFret: 22,
     hideOutside: false,
@@ -142,10 +142,11 @@ window.SA = window.SA || {};
       state.shapeMode !== 'off' && state.tuning !== 'bass';
   }
 
-  /* Compute the active CAGED-style shape list for the current theory.
-   * Shapes = compact fret windows anchored on root positions on the two
-   * lowest strings; `positions` is ordered root-first then ascending in
-   * pitch, ready for the "play up to the high e and come back" drill. */
+  /* Compute the active CAGED shape list for the current theory.
+   * Shapes = the five CAGED boxes for the key (one per root-string E/A/D/G/B,
+   * root at or below fret 13, fixed 5-fret width); `positions` is ordered
+   * root-first then ascending in pitch, ready for the "play up to the high e
+   * and come back" drill. */
   function computeShapes() {
     if (!shapesEnabled()) return [];
     return T.scaleShapes(state.tuning, rootPc(), currentSemis(), state.shapeSpan);
@@ -1470,18 +1471,6 @@ window.SA = window.SA || {};
     shapeBox.appendChild(el('label', { text: 'Shape / Position' }));
     var shapeRow = el('div', { class: 'shape-row' });
     shapeRow.appendChild(el('select', { id: 'shapeSel' }));
-    var spanSel = el('select', { id: 'shapeSpanSel' });
-    T.cagedSpans().forEach(function (sp) {
-      spanSel.appendChild(el('option', { value: String(sp), text: sp + ' frets' }));
-    });
-    spanSel.value = String(state.shapeSpan);
-    spanSel.addEventListener('change', function () {
-      state.shapeSpan = +spanSel.value;
-      state.shapeMode = 'manual';
-      onShapeChange();
-      saveSettings();
-    });
-    shapeRow.appendChild(spanSel);
     shapeBox.appendChild(shapeRow);
     scalesTop.appendChild(shapeBox);
     var resetBox = el('div', { class: 'selector-box' });
@@ -1515,18 +1504,6 @@ window.SA = window.SA || {};
     shapeBox2.appendChild(el('label', { text: 'Shape / Position' }));
     var shapeRow2 = el('div', { class: 'shape-row' });
     shapeRow2.appendChild(el('select', { id: 'shapeSel2' }));
-    var spanSel2 = el('select', { id: 'shapeSpanSel2' });
-    T.cagedSpans().forEach(function (sp) {
-      spanSel2.appendChild(el('option', { value: String(sp), text: sp + ' frets' }));
-    });
-    spanSel2.value = String(state.shapeSpan);
-    spanSel2.addEventListener('change', function () {
-      state.shapeSpan = +spanSel2.value;
-      state.shapeMode = 'manual';
-      onShapeChange();
-      saveSettings();
-    });
-    shapeRow2.appendChild(spanSel2);
     shapeBox2.appendChild(shapeRow2);
     arpsTop.appendChild(shapeBox2);
     var resetBox2 = el('div', { class: 'selector-box' });
