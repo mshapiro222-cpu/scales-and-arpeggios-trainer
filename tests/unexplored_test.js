@@ -995,6 +995,78 @@ async function partK() {
   w.close();
 }
 
+/* -------------------------------------------------------------------------- */
+/* L — UNREACHABLE TUNING + PICKER CONSISTENCY + DISPLAY SWAPS WHILE PLAYING   */
+/* tuneSel deliberately excludes 'bass' (the bass board uses it internally),   */
+/* but TUNINGS.bass is a valid key, so corrupted storage could still boot      */
+/* into it — the sanitizer must fall back. updateCustomUI and                 */
+/* refreshShapeSelector both write shapeSel.disabled; during pattern edit a   */
+/* theory change must not re-enable the picker. Spelling/tuning swaps run      */
+/* through onTheoryChange mid-play and must not throw or drop the transport.   */
+/* -------------------------------------------------------------------------- */
+async function partL() {
+  console.log('\n=== (L) Unreachable tuning + picker consistency + display swaps ===');
+  const { w, d, errors } = await boot({ tuning: 'bass' });
+  const st = () => w.SA.App.getState();
+  const tr = () => w.SA.Audio.transport;
+  const gMidis = () => tr().getEvents(0).filter(e => e.chan === 'guitar').map(e => e.midi);
+
+  /* sanitizer must reject the UI-unreachable 'bass' tuning */
+  check('L: tuning=bass sanitized to standard', st().tuning === 'standard',
+    'tuning=' + st().tuning);
+  check('L: tuneSel consistent with state', d.getElementById('tuneSel').value === 'standard',
+    'value=' + d.getElementById('tuneSel').value);
+  check('L: shape selector enabled + full list',
+    !d.getElementById('shapeSel').disabled &&
+    [...d.getElementById('shapeSel').options].map(o => o.value).join(',') === 'off,auto,0,1,2,3,4');
+
+  d.getElementById('playBtn').click();
+  await pump(w, 0.4);
+  const std = gMidis();
+  check('L: standard-tuning events mid-high range', std.length > 0 && Math.min(...std) >= 55,
+    'midis=' + std.join(','));
+  const stdFull = JSON.stringify(tr().getEvents(0));
+
+  /* spelling swaps mid-play (display layer via onTheoryChange) */
+  setSel(w, d, 'spellSel', 'flat');
+  await pump(w, 0.1);
+  check('L: spelling flat applied', st().spelling === 'flat' && errors.length === 0,
+    'spelling=' + st().spelling);
+  setSel(w, d, 'spellSel', 'auto');
+  await pump(w, 0.1);
+
+  /* live tuning round-trip standard -> eb -> standard. Eb is a uniform -1
+     semitone shift, so the same pitch classes can land on identical midi —
+     the invariant is the full event layout (string+fret+midi), not midi alone */
+  setSel(w, d, 'tuneSel', 'eb');
+  await pump(w, 0.3);
+  const eb = gMidis();
+  check('L: eb retunes events', eb.length > 0 && JSON.stringify(tr().getEvents(0)) !== stdFull,
+    'midis=' + eb.join(','));
+  setSel(w, d, 'tuneSel', 'standard');
+  await pump(w, 0.3);
+  check('L: standard restored (round-trip identity)',
+    JSON.stringify(tr().getEvents(0)) === stdFull);
+  check('L: transport still running after tuning swaps', tr().running);
+
+  /* picker consistency: pattern edit disables the shape picker, and a
+     theory change mid-edit must not re-enable it (shared predicate fix) */
+  d.getElementById('customBtn').click();
+  await pump(w, 0.1);
+  check('L: edit mode disables shape picker', d.getElementById('shapeSel').disabled === true);
+  setSel(w, d, 'scaleSel', 'dorian');
+  await pump(w, 0.1);
+  check('L: theory change mid-edit keeps picker disabled',
+    d.getElementById('shapeSel').disabled === true);
+  d.getElementById('customBtn').click();
+  await pump(w, 0.1);
+  check('L: done re-enables shape picker', d.getElementById('shapeSel').disabled === false);
+  check('L: transport still running at end', tr().running);
+  check('L: no errors across Part L', errors.length === 0,
+    errors.slice(0, 2).join(' | '));
+  w.close();
+}
+
 /* ============================================================================ */
 (async function main() {
   console.log('Exploration suite — untested functionalities & corrupted settings');
@@ -1011,6 +1083,7 @@ async function partK() {
   if (run('I')) await partI();
   if (run('J')) await partJ();
   if (run('K')) await partK();
+  if (run('L')) await partL();
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) {
     console.log('\nFAILURES:');

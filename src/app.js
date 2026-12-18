@@ -107,7 +107,7 @@ window.SA = window.SA || {};
     if (typeof d === 'string') {
       switch (k) {
         case 'key': return T.KEY_BY_ID[v] ? v : d;
-        case 'tuning': return T.TUNINGS[v] ? v : d;
+        case 'tuning': return (T.TUNINGS[v] && v !== 'bass') ? v : d;
         case 'scaleId': return T.SCALE_BY_ID[v] ? v : d;
         case 'arpId': return T.ARP_BY_ID[v] ? v : d;
         case 'tab': return (v === 'scales' || v === 'arpeggios' || v === 'cycle') ? v : d;
@@ -386,8 +386,10 @@ window.SA = window.SA || {};
     });
     ['shapeSel', 'shapeSel2'].forEach(function (id) {
       var s = $(id);
-      /* shape picking is irrelevant while editing or with a custom pattern live */
-      if (s) s.disabled = !!(editing || hasPattern);
+      /* shape picking is irrelevant while editing, with a custom pattern
+         live, or when no shapes exist for this tab/tuning — same predicate
+         refreshShapeSelector uses, so the two writers can't disagree */
+      if (s) s.disabled = shapePickersDisabled();
     });
     var hint = editing
       ? 'Edit mode — click notes to pick them, then press ✓ Done.'
@@ -1143,6 +1145,17 @@ window.SA = window.SA || {};
 
   /* ================= shapes / positions ================= */
 
+  /* Single source of truth for shape-picker disabled state: pattern editing,
+     a live custom pattern, or no shapes available for the current tab/tuning.
+     Both writers (refreshShapeSelector + updateCustomUI) must agree, or the
+     last one to run clobbers the other — found via a tuning='bass' boot,
+     where the selector collapsed to 'off' yet updateCustomUI re-enabled it,
+     leaving a lying (enabled, empty) dropdown. */
+  function shapePickersDisabled() {
+    var cp = currentCustomPattern();
+    return !!(state.patternEdit || (cp && cp.length) || shapesForUI().length === 0);
+  }
+
   /* Fill the shape <select> for a tab with the available positions. */
   function refreshShapeSelector(containerId) {
     var sel = $(containerId);
@@ -1156,7 +1169,7 @@ window.SA = window.SA || {};
       sel.value = 'off';
       return;
     }
-    sel.disabled = false;
+    sel.disabled = shapePickersDisabled();
     var auto = el('option', { value: 'auto', text: 'Auto (follow neck focus)' });
     sel.appendChild(auto);
     shapes.forEach(function (sh, i) {
