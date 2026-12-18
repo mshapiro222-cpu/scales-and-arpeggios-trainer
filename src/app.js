@@ -199,6 +199,16 @@ window.SA = window.SA || {};
   function currentArp() { return T.ARP_BY_ID[state.arpId]; }
   function rootPc() { return T.KEY_BY_ID[state.key].rootPc; }
 
+  /* The Cycle tab owns its own harmony setting — the Scales-tab scaleId must
+   * not leak into it. Map each cycle harmony to the parent scale that contains
+   * every one of its chord tones, so the cycle fretboard can light all of them
+   * and Walking Bass walks the right notes. */
+  function cycleParentScaleId() {
+    if (state.cycleHarmony === 'minor') return 'aeolian';
+    if (state.cycleHarmony === 'harmonicMinor') return 'harmonic';
+    return 'ionian'; /* 'major' (and anything unexpected) */
+  }
+
   function activePcMap() {
     /* pc -> interval label, for the active scale or arpeggio */
     var map = {};
@@ -207,7 +217,10 @@ window.SA = window.SA || {};
       var arp = currentArp();
       arp.semis.forEach(function (s, i) { map[(r + s) % 12] = arp.tones[i]; });
     } else {
-      var sc = currentScale();
+      /* cycle tab: the cycle's parent harmony, not the Scales-tab scaleId */
+      var sc = state.tab === 'cycle'
+        ? T.SCALE_BY_ID[cycleParentScaleId()]
+        : currentScale();
       sc.semis.forEach(function (s) {
         map[(r + s) % 12] = F.intervalLabelForSemi(s);
       });
@@ -561,7 +574,12 @@ window.SA = window.SA || {};
   function scalePcSet() {
     var r = rootPc();
     var set = {};
-    var semis = state.tab === 'arpeggios' ? currentArp().semis : currentScale().semis;
+    /* cycle tab: Walking Bass must walk the cycle's parent scale, not whatever
+     * scaleId the Scales tab happens to have selected. */
+    var semis;
+    if (state.tab === 'arpeggios') semis = currentArp().semis;
+    else if (state.tab === 'cycle') semis = T.SCALE_BY_ID[cycleParentScaleId()].semis;
+    else semis = currentScale().semis;
     semis.forEach(function (s) { set[(r + s) % 12] = true; });
     return set;
   }
@@ -1074,7 +1092,9 @@ window.SA = window.SA || {};
     ensureBoardForTab(tab);
     refreshFretboards();
     updateCustomUI();
-    if (tab === 'cycle') updateCycleBanner(0);
+    /* repaint the banner at the chord actually playing (mid-play tab switches
+     * must not snap back to loop 0 / chord 0) */
+    if (tab === 'cycle') updateCycleBanner(A.transport.running ? A.transport._loopIndex : 0);
     if (A.transport.running) refreshEvents();
     saveSettings();
   }
@@ -1346,7 +1366,7 @@ window.SA = window.SA || {};
        * banner now, otherwise NOW/UP NEXT stay stale until the next chord
        * boundary (the memo suppresses re-renders while idx is unchanged) */
       _lastBannerLoop = _lastBannerIdx = -1;
-      if (state.tab === 'cycle') updateCycleBanner(0);
+      if (state.tab === 'cycle') updateCycleBanner(A.transport.running ? A.transport._loopIndex : 0);
       if (A.transport.running) refreshEvents();
       saveSettings();
     });
@@ -1359,7 +1379,7 @@ window.SA = window.SA || {};
       state.cycleBars = +barsSel.value;
       /* chordSpan changed: same memo/banner treatment as the order handler */
       _lastBannerLoop = _lastBannerIdx = -1;
-      if (state.tab === 'cycle') updateCycleBanner(0);
+      if (state.tab === 'cycle') updateCycleBanner(A.transport.running ? A.transport._loopIndex : 0);
       if (A.transport.running) refreshEvents();
       saveSettings();
     });
@@ -1370,7 +1390,20 @@ window.SA = window.SA || {};
     var nowEl = $('nowChord'), nextEl = $('nextChord');
     if (!nowEl || !chords.length) return;
     var idx = currentCycleChordIndex();
-    setCycleBanner(chords, chords, idx, idx);
+    /* UP NEXT must show the chord that actually FOLLOWS now — not now itself
+     * (the old setCycleBanner(chords, chords, idx, idx) duplicated NOW into
+     * UP NEXT whenever playback was stopped or a setting repainted the banner).
+     * On the last chord of the loop with random order, the next chord comes
+     * from the next loop's fresh shuffle; every other order is deterministic,
+     * so wrapping to chord 0 of this loop is already correct. Mirrors the
+     * look-ahead in updateCycleBannerLive. */
+    var nextIdx = (idx + 1) % chords.length;
+    var nextChords = chords;
+    if (idx === chords.length - 1 && state.cycleOrder === 'random') {
+      nextChords = cycleChordsForLoop((loopIndex || 0) + 1);
+      nextIdx = 0;
+    }
+    setCycleBanner(chords, nextChords, idx, nextIdx);
   }
 
   /* Paint the NOW/UP NEXT cards + progression strip.
@@ -1737,7 +1770,14 @@ window.SA = window.SA || {};
     refreshShapeSelector('shapeSel2');
     refreshFretboards();
     A.refreshDroneRoot(rootPc());
-    if (state.tab === 'cycle') updateCycleBanner(0);
+    if (state.tab === 'cycle') {
+      /* harmony/depth/key changed: every chord behind the banner is new —
+       * drop the live-update memo (as the order/bars handlers do) so the next
+       * live tick repaints too, and repaint the static banner at the chord
+       * actually playing rather than snapping back to loop 0 / chord 0. */
+      _lastBannerLoop = _lastBannerIdx = -1;
+      updateCycleBanner(A.transport.running ? A.transport._loopIndex : 0);
+    }
     if (A.transport.running) refreshEvents();
   }
 

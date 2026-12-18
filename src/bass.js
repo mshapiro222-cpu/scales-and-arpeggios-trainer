@@ -104,8 +104,22 @@ window.SA = window.SA || {};
       var beats = c.loopBeats;
       var sub = c.subdivision;
       var chordRoot = c.chord ? c.chord.rootPc : c.rootPc;
+      /* Chord tones for this bar: the bar's own chord in cycle mode; the
+       * active arpeggio's tones on the arpeggios tab; otherwise derive them
+       * from the scale's pitch classes relative to the root — never assume a
+       * dominant 7th when no chord is attached (that painted every diatonic
+       * chord as a 7th chord and walked the wrong strong beats). */
+      var semis;
+      if (c.chord) semis = c.chord.semis;
+      else if (c.arpSemis) semis = c.arpSemis;
+      else {
+        semis = Object.keys(c.scalePcs || {}).map(function (pc) {
+          return pcSub(+pc, chordRoot);
+        });
+        if (!semis.length) semis = [0, 4, 7, 10];
+      }
       var chordTones = {};
-      (c.chord ? c.chord.semis : [0, 4, 7, 10]).forEach(function (s) {
+      semis.forEach(function (s) {
         chordTones[(chordRoot + s) % 12] = true;
       });
       /* next chord root for approach target (diatonic cycle) */
@@ -191,7 +205,11 @@ window.SA = window.SA || {};
       var out = [];
       var sub = c.subdivision;
       var beats = c.loopBeats;
-      var semis = c.arpSemis || [0, 4, 7, 10];
+      /* Follow THIS bar's own chord: in cycle mode `c.chord` carries the
+       * current chord's real quality, so Dm7 outlines D-F-A-C instead of
+       * being painted with chord 0's arpeggio (Dmaj7) for the whole loop.
+       * `arpSemis` stays as the fallback for non-cycle contexts. */
+      var semis = (c.chord && c.chord.semis) || c.arpSemis || [0, 4, 7, 10];
       var rootPc = c.chord ? c.chord.rootPc : c.rootPc;
       var totalSteps = beats * sub;
       /* build a low octave chord-tone sequence */

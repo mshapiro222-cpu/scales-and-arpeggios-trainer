@@ -23,6 +23,10 @@
  * Part J  neck-focus clamp sliders (mutual clamping, presets, mid-play
  *         rephrase), bass board toggle + persistence, slider BPM, restored
  *         custom-pattern edit mode.
+ * Part T  diatonic-cycle defects: static banner UP NEXT duplicated NOW;
+ *         cycle board / Walking Bass used the Scales-tab scaleId instead of
+ *         the cycle harmony; bass 'follow' smeared chord 0's arpeggio over
+ *         every bar (Dm7 played as Dmaj7). Differential oracles included.
  *
  * Run via build.py or directly. Deterministic; exits non-zero on failure. */
 const fs = require('fs');
@@ -1481,6 +1485,154 @@ async function partS() {
   w.close();
 }
 
+/* -------------------------------------------------------------------------- */
+/* T — Diatonic Cycle defects: banner UP NEXT, cycle parent-harmony leak,
+ *     per-chord bass follow. (v1.5.13)
+ * T1  Stopped + settings changes: UP NEXT must show the FOLLOWING chord
+ *     (chips[1]), never a duplicate of NOW (chips[0]). The static banner
+ *     used to call setCycleBanner(chords, chords, idx, idx); the live path
+ *     only masked it while playing.
+ * T2  The cycle tab must light the cycle's PARENT harmony on #guitarBoard3,
+ *     not the Scales-tab scaleId: with scaleId='ionian' + cycleHarmony=
+ *     'harmonicMinor' the visible pcs are harmonic minor [0,2,3,5,7,8,11],
+ *     NOT ionian [0,2,4,5,7,9,11].
+ * T3  Differential oracle: with bass 'follow' on, every bar's bass pitch
+ *     classes must be THAT bar's own chord tones — catches Dm7 painted with
+ *     chord 0's arpeggio (Dmaj7-style F#/C# instead of F/C).
+ * -------------------------------------------------------------------------- */
+async function partT() {
+  console.log('\n=== (T) Cycle: banner UP NEXT, parent-harmony leak, per-chord follow ===');
+
+  /* --- T1: UP NEXT is the FOLLOWING chord — stopped and after changes --- */
+  {
+    const { w, d, errors } = await boot(null);
+    const st = () => w.SA.App.getState();
+    const nowTxt = () => d.querySelector('#nowChord .banner-chord').textContent;
+    const nextTxt = () => d.querySelector('#nextChord .banner-chord').textContent;
+    const chips = () => Array.prototype.map.call(
+      d.querySelectorAll('#progressionStrip .prog-chip'), c => c.firstChild.textContent);
+
+    d.querySelector('[data-tab="cycle"]').click();
+    await wait(60);
+    check('T1: stopped — NOW is chord 0', nowTxt() === chips()[0],
+      'now=' + nowTxt() + ' chips[0]=' + chips()[0]);
+    check('T1: stopped — UP NEXT is chord 1, not a NOW duplicate',
+      nextTxt() === chips()[1] && nextTxt() !== nowTxt(),
+      'next=' + nextTxt() + ' chips[1]=' + chips()[1]);
+    check('T1: C major 7ths concrete names (Cmaj7 / Dm7)',
+      nowTxt() === 'Cmaj7' && nextTxt() === 'Dm7',
+      'now=' + nowTxt() + ' next=' + nextTxt());
+
+    setSel(w, d, 'cycleHarmonySel', 'minor');
+    await wait(60);
+    check('T1: after harmony change — UP NEXT follows NOW',
+      nextTxt() === chips()[1] && nextTxt() !== nowTxt(),
+      'next=' + nextTxt() + ' chips[1]=' + chips()[1]);
+
+    setSel(w, d, 'cycleOrderSel', 'circle');
+    await wait(60);
+    check('T1: after order change — UP NEXT follows NOW',
+      nextTxt() === chips()[1] && nextTxt() !== nowTxt(),
+      'next=' + nextTxt() + ' chips[1]=' + chips()[1]);
+
+    setSel(w, d, 'keySel', 'G');
+    await wait(60);
+    check('T1: after key change — UP NEXT follows NOW',
+      st().key === 'G' && nextTxt() === chips()[1] && nextTxt() !== nowTxt(),
+      'key=' + st().key + ' next=' + nextTxt() + ' chips[1]=' + chips()[1]);
+
+    check('T1: no errors across banner ops', errors.length === 0,
+      errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+
+  /* --- T2: cycle board shows the cycle's PARENT harmony, not the scaleId --- */
+  {
+    const { w, d, errors } = await boot({
+      tab: 'cycle', scaleId: 'ionian', cycleHarmony: 'harmonicMinor', key: 'C'
+    });
+    const st = () => w.SA.App.getState();
+    check('T2: restored onto the cycle tab', st().tab === 'cycle', 'tab=' + st().tab);
+    check('T2: Scales-tab scaleId stays ionian while cycle is harmonicMinor',
+      st().scaleId === 'ionian' && st().cycleHarmony === 'harmonicMinor',
+      'scaleId=' + st().scaleId + ' harmony=' + st().cycleHarmony);
+
+    const midis = w.SA.Theory.TUNINGS[st().tuning].midis;
+    const visPcs = {};
+    Array.prototype.forEach.call(d.querySelectorAll('#guitarBoard3 .fb-note'), g => {
+      if (g.getAttribute('display') === 'none') return;
+      const s = +g.getAttribute('data-string'), f = +g.getAttribute('data-fret');
+      visPcs[((midis[s] + f) % 12 + 12) % 12] = true;
+    });
+    const vis = Object.keys(visPcs).map(Number).sort((a, b) => a - b);
+    check('T2: #guitarBoard3 visible pcs = harmonic minor (cycle parent), not ionian (scaleId)',
+      JSON.stringify(vis) === JSON.stringify([0, 2, 3, 5, 7, 8, 11]),
+      'vis=[' + vis + ']');
+    check('T2: ionian-only pcs (E=4, A=9) are NOT visible',
+      !visPcs[4] && !visPcs[9], 'vis=[' + vis + ']');
+    check('T2: harmonic-minor-only pcs (Eb=3, Ab=8) ARE visible',
+      !!visPcs[3] && !!visPcs[8], 'vis=[' + vis + ']');
+
+    check('T2: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+
+  /* --- T3: differential oracle — follow bass outlines each bar's own chord --- */
+  {
+    const { w, d, errors } = await boot(null);
+    const st = () => w.SA.App.getState();
+    d.querySelector('[data-tab="cycle"]').click();
+    await wait(60);
+    setCb(w, d, 'bassCb', true);
+    setSel(w, d, 'bassPatternSel', 'follow');
+    check('T3: bass on + follow pattern',
+      st().bassOn === true && st().bassPattern === 'follow');
+
+    /* startPlayback wires transport.getEvents = buildLoopEvents; call it
+     * directly for loop 0 (deterministic, no pumping needed) then stop. */
+    d.getElementById('playBtn').click();
+    const evs = w.SA.Audio.transport.getEvents(0) || [];
+    d.getElementById('playBtn').click();
+
+    const chords = w.SA.Theory.diatonicChords('C', 'major', '7ths'); /* asc, loop 0 */
+    check('T3: seven C major 7ths', chords.length === 7, chords.length);
+    const stepsPerBar = 4 * st().subdivision;
+    const bassEvs = evs.filter(e => e.chan === 'bass');
+    check('T3: bass events present', bassEvs.length > 0, bassEvs.length);
+
+    const barPcs = i => {
+      const pcs = {};
+      bassEvs.forEach(e => {
+        if (Math.floor(e.step / stepsPerBar) === i) pcs[((e.midi % 12) + 12) % 12] = true;
+      });
+      return pcs;
+    };
+    let badBar = -1, badPc = null;
+    for (let i = 0; i < chords.length; i++) {
+      const expected = {};
+      chords[i].semis.forEach(s => { expected[(chords[i].rootPc + s) % 12] = true; });
+      const pcs = barPcs(i);
+      if (!Object.keys(pcs).length) { badBar = i; badPc = 'silent'; break; }
+      Object.keys(pcs).forEach(pc => {
+        if (badBar < 0 && !expected[+pc]) { badBar = i; badPc = +pc; }
+      });
+    }
+    check('T3: every bar\'s bass pcs are that bar\'s own chord tones (Dm7 stays Dm7)',
+      badBar < 0,
+      badBar < 0 ? '' : 'bar ' + badBar + ' (' + chords[badBar].name +
+        ') plays pc ' + badPc + ' outside its tones');
+    /* The old bug smeared chord 0's arpeggio (Cmaj7: C E G B) over every
+     * bar: bar 1 (Dm7) would play F#/C# instead of F/C. Pin that directly. */
+    const dm7 = barPcs(1);
+    check('T3: bar 1 (Dm7) has F(5) and C(0), not E#(6)/B#(1)',
+      !!dm7[5] && !!dm7[0] && !dm7[6] && !dm7[1],
+      'pcs=' + Object.keys(dm7).join(','));
+
+    check('T3: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+}
+
 /* ============================================================================ */
 (async function main() {
   console.log('Exploration suite — untested functionalities & corrupted settings');
@@ -1505,6 +1657,7 @@ async function partS() {
   if (run('Q')) await partQ();
   if (run('R')) await partR();
   if (run('S')) await partS();
+  if (run('T')) await partT();
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) {
     console.log('\nFAILURES:');
