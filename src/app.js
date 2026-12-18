@@ -233,6 +233,16 @@ window.SA = window.SA || {};
     var map = {};
     var r = rootPc();
     for (var i = 0; i < 12; i++) map[(r + i) % 12] = names[i];
+    /* Overlay the ACTIVE scale's/arpeggio's own note names so the fretboard
+     * dots match the Info Strip verbatim. The chromatic table above is the
+     * MAJOR-key signature spelling, so e.g. C Natural Minor would otherwise
+     * show D♯/G♯/A♯ on the board while the strip right underneath reads
+     * E♭/A♭/B♭. The cycle tab overlays its PARENT harmony's scale (the
+     * chords' tones all live in it), never the Scales-tab scaleId. */
+    var overlay = state.tab === 'arpeggios'
+      ? T.arpeggioNotes(state.key, state.arpId, state.spelling)
+      : T.scaleNotes(state.key, state.tab === 'cycle' ? cycleParentScaleId() : state.scaleId, state.spelling);
+    overlay.forEach(function (n) { map[n.pc] = n.name; });
     return map;
   }
 
@@ -690,7 +700,7 @@ window.SA = window.SA || {};
   var cycleOrderCache = {};
 
   function cycleChordsForLoop(loopIndex) {
-    var chords = T.diatonicChords(state.key, state.cycleHarmony, state.cycleDepth === 'triads' ? 'triads' : '7ths');
+    var chords = T.diatonicChords(state.key, state.cycleHarmony, state.cycleDepth === 'triads' ? 'triads' : '7ths', state.spelling);
     if (!chords.length) return chords;
     var seq;
     if (state.cycleOrder === 'random') {
@@ -2042,7 +2052,7 @@ window.SA = window.SA || {};
       if (rel) strip.appendChild(infoRow('Relatives', rel.major + ' major / ' + rel.minor + ' minor'));
       if (activeShape) strip.appendChild(infoRow('Position', activeShape.name));
     } else {
-      var chords = T.diatonicChords(state.key, state.cycleHarmony, state.cycleDepth === 'triads' ? 'triads' : '7ths');
+      var chords = T.diatonicChords(state.key, state.cycleHarmony, state.cycleDepth === 'triads' ? 'triads' : '7ths', state.spelling);
       strip.appendChild(infoRow('Walkthrough', state.key + ' ' +
         (state.cycleHarmony === 'major' ? 'Major' : state.cycleHarmony === 'minor' ? 'Natural Minor' : 'Harmonic Minor') +
         ' — ' + (state.cycleDepth === 'triads' ? 'Triads' : '7th Chords')));

@@ -1699,6 +1699,224 @@ async function partT() {
   }
 }
 
+/* -------------------------------------------------------------------------- */
+/*  (U) theory fixes: VII chords, spelling pass-through, board/strip alignment  */
+/* -------------------------------------------------------------------------- */
+/*  U1 — DIATONIC 7th table fixes + the mode argument (pure functions):
+ *       minor VII = dom7 [0,4,7,10] (G7 in A minor, not Gmaj7),
+ *       harmonicMinor VII = dim7 [0,3,6,9] (G♯dim7, not G♯m7♭5),
+ *       diatonicChords(key, parent, depth, mode) respells (Db major +
+ *       'sharp' → the C♯ major family), default mode unchanged.
+ *  U2 — differential: visible fretboard dot labels MUST equal the names in
+ *       T.scaleNotes(...) AND the Info Strip Notes row, across C Aeolian,
+ *       G Aeolian, C Dorian, C Harmonic Minor, E♭ Phrygian. Before the
+ *       pcNameMap overlay the board showed major-key chromatic spellings
+ *       (C aeolian → D♯/G♯/A♯) while the strip read E♭/A♭/B♭.
+ *  U3 — intervalCategory('bb7') === 'seventh' and the dim7 arpeggio's
+ *       diminished-7th dots render #3498db (not #5d6d7e 'passing').
+ *  U4 — the cycle tab honours state.spelling end-to-end (chips + Progression
+ *       row), and the cycle board overlays the CYCLE parent scale, never the
+ *       Scales-tab scaleId. */
+async function partU() {
+  console.log('\n=== (U) diatonic VII chords, spelling pass-through, label alignment ===');
+
+  /* ---- U1: pure theory layer ---- */
+  {
+    const { w, errors } = await boot(null);
+    const T = w.SA.Theory;
+    const F = w.SA.Fretboard;
+
+    const am = T.diatonicChords('A', 'minor', '7ths');
+    check('U1: natural minor VII is dom7 G7 [0,4,7,10]',
+      am[6].sym === 'dom7' && am[6].name === 'G7' && am[6].roman === 'VII' &&
+      JSON.stringify(am[6].semis) === JSON.stringify([0, 4, 7, 10]),
+      am[6].sym + ' ' + am[6].name + ' ' + JSON.stringify(am[6].semis));
+
+    const ah = T.diatonicChords('A', 'harmonicMinor', '7ths');
+    check('U1: harmonic minor VII is dim7 G♯dim7 vii° [0,3,6,9]',
+      ah[6].sym === 'dim7' && ah[6].name === 'G♯dim7' && ah[6].roman === 'vii°' &&
+      JSON.stringify(ah[6].semis) === JSON.stringify([0, 3, 6, 9]),
+      ah[6].sym + ' ' + ah[6].name + ' ' + ah[6].roman + ' ' + JSON.stringify(ah[6].semis));
+
+    /* mode argument: Db major + 'sharp' must spell as C♯ major */
+    const dbs = T.diatonicChords('Db', 'major', '7ths', 'sharp');
+    check('U1: diatonicChords mode=sharp respells Db major as C♯ major',
+      dbs.map(c => c.name).join(',') ===
+      'C♯maj7,D♯m7,E♯m7,F♯maj7,G♯7,A♯m7,B♯m7♭5',
+      dbs.map(c => c.name).join(','));
+    /* default mode is unchanged (back-compat) */
+    const dba = T.diatonicChords('Db', 'major', '7ths');
+    check('U1: default mode still spells Db as D♭',
+      dba.map(c => c.name).join(',') ===
+      'D♭maj7,E♭m7,Fm7,G♭maj7,A♭7,B♭m7,Cm7♭5',
+      dba.map(c => c.name).join(','));
+    /* triads honour the mode too */
+    const dbt = T.diatonicChords('Db', 'major', 'triads', 'sharp');
+    check('U1: triads honour mode (C♯ major triad family)',
+      dbt.map(c => c.name).join(',') === 'C♯,D♯m,E♯m,F♯,G♯,A♯m,B♯°',
+      dbt.map(c => c.name).join(','));
+
+    /* intervalCategory: double accidentals + Unicode accidentals */
+    check('U1: intervalCategory(bb7) === seventh',
+      F.intervalCategory('bb7') === 'seventh', F.intervalCategory('bb7'));
+    check('U1: intervalCategory(♭7) === seventh',
+      F.intervalCategory('♭7') === 'seventh', F.intervalCategory('♭7'));
+    check('U1: intervalCategory no regressions',
+      F.intervalCategory('R') === 'root' && F.intervalCategory('3') === 'third' &&
+      F.intervalCategory('b3') === 'third' && F.intervalCategory('♭3') === 'third' &&
+      F.intervalCategory('5') === 'fifth' && F.intervalCategory('#5') === 'fifth' &&
+      F.intervalCategory('b7') === 'seventh' && F.intervalCategory('9') === 'second' &&
+      F.intervalCategory('11') === 'fourth' && F.intervalCategory('') === 'passing',
+      'R/3/b3/♭3/5/#5/b7/9/11 unchanged');
+
+    check('U1: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+
+  /* ---- U2: differential — board labels == scaleNotes == Info Strip ---- */
+  {
+    const cases = [
+      { key: 'C', scaleId: 'aeolian' },
+      { key: 'G', scaleId: 'aeolian' },
+      { key: 'C', scaleId: 'dorian' },
+      { key: 'C', scaleId: 'harmonic' },
+      { key: 'Eb', scaleId: 'phrygian' }
+    ];
+    const { w, d, errors } = await boot(null);
+    const T = w.SA.Theory;
+    for (const cse of cases) {
+      setSel(w, d, 'keySel', cse.key);
+      setSel(w, d, 'scaleSel', cse.scaleId);
+      await wait(60);
+      const tag = cse.key + ' ' + cse.scaleId;
+      const want = {};
+      T.scaleNotes(cse.key, cse.scaleId, 'auto').forEach(n => { want[n.name] = true; });
+      const wantKeys = Object.keys(want).sort().join(',');
+
+      /* visible fretboard dot labels */
+      const seen = {};
+      d.querySelectorAll('#guitarBoard .fb-note').forEach(g => {
+        if (g.getAttribute('display') === 'none') return;
+        const t = g.querySelector('.fb-notelabel').textContent;
+        if (t) seen[t] = true;
+      });
+      const seenKeys = Object.keys(seen).sort().join(',');
+      check('U2: ' + tag + ' board labels == scaleNotes',
+        seenKeys === wantKeys,
+        'board=[' + seenKeys + '] scaleNotes=[' + wantKeys + ']');
+
+      /* Info Strip Notes row */
+      let stripVal = null;
+      d.querySelectorAll('#infoStrip .info-row').forEach(row => {
+        if (row.querySelector('.info-label').textContent === 'Notes') {
+          stripVal = row.querySelector('.info-value').textContent.trim();
+        }
+      });
+      const stripKeys = stripVal === null ? null : stripVal.split(/\s+/).sort().join(',');
+      check('U2: ' + tag + ' Info Strip Notes == scaleNotes',
+        stripKeys === wantKeys,
+        'strip=[' + stripKeys + '] scaleNotes=[' + wantKeys + ']');
+    }
+    check('U2: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+
+  /* ---- U3: dim7 arpeggio dots — bb7 must be seventh-blue, not passing ---- */
+  {
+    const { w, d, errors } = await boot(null);
+    d.querySelector('[data-tab="arpeggios"]').click();
+    await wait(60);
+    setSel(w, d, 'arpSel', 'dim7');
+    await wait(60);
+    const st = w.SA.App.getState();
+    const midis = w.SA.Theory.TUNINGS[st.tuning].midis;
+    /* boot key is C → dim7 root pc 0; tones R(0) b3(3) b5(6) bb7(9) */
+    const fillAt = {};
+    d.querySelectorAll('#guitarBoard2 .fb-note').forEach(g => {
+      if (g.getAttribute('display') === 'none') return;
+      const pc = (midis[+g.getAttribute('data-string')] + +g.getAttribute('data-fret')) % 12;
+      fillAt[pc] = g.querySelector('.fb-dot').getAttribute('fill');
+    });
+    check('U3: dim7 bb7 dot is seventh blue #3498db',
+      fillAt[9] === '#3498db', 'pc9 fill=' + fillAt[9]);
+    check('U3: dim7 has no passing-coloured (#5d6d7e) dots',
+      Object.keys(fillAt).every(pc => fillAt[pc] !== '#5d6d7e'),
+      JSON.stringify(fillAt));
+    check('U3: dim7 other tones unchanged (root/third/fifth)',
+      fillAt[0] === '#ff6b35' && fillAt[3] === '#2ecc71' && fillAt[6] === '#9b59b6',
+      JSON.stringify(fillAt));
+    check('U3: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+
+  /* ---- U4: cycle tab — spelling pass-through + parent-scale overlay ---- */
+  {
+    const { w, d, errors } = await boot(null);
+    const T = w.SA.Theory;
+    const chipNames = () => Array.prototype.map.call(
+      d.querySelectorAll('#progressionStrip .prog-chip'),
+      c => {
+        const clone = c.cloneNode(true);
+        const r = clone.querySelector('.prog-roman');
+        if (r) r.remove();
+        return clone.textContent;
+      });
+    const progressionRow = () => {
+      let v = null;
+      d.querySelectorAll('#infoStrip3 .info-row').forEach(row => {
+        if (row.querySelector('.info-label').textContent === 'Progression') {
+          v = row.querySelector('.info-value').textContent;
+        }
+      });
+      return v;
+    };
+
+    /* Scales tab set to C LYDIAN first: the cycle board must NOT inherit it */
+    setSel(w, d, 'scaleSel', 'lydian');
+    await wait(40);
+    d.querySelector('[data-tab="cycle"]').click();
+    await wait(60);
+
+    /* cycle harmony = Natural Minor → board overlay = A aeolian in C */
+    setSel(w, d, 'cycleHarmonySel', 'minor');
+    await wait(60);
+    const wantMinor = {};
+    T.scaleNotes('C', 'aeolian', 'auto').forEach(n => { wantMinor[n.name] = true; });
+    const wantMinorKeys = Object.keys(wantMinor).sort().join(',');
+    const seenMinor = {};
+    d.querySelectorAll('#guitarBoard3 .fb-note').forEach(g => {
+      if (g.getAttribute('display') === 'none') return;
+      const t = g.querySelector('.fb-notelabel').textContent;
+      if (t) seenMinor[t] = true;
+    });
+    check('U4: cycle board overlays the CYCLE parent scale (aeolian), not the Scales-tab lydian',
+      Object.keys(seenMinor).sort().join(',') === wantMinorKeys,
+      'board=[' + Object.keys(seenMinor).sort().join(',') + '] want=[' + wantMinorKeys + ']');
+    check('U4: cycle chips show natural-minor VII = B♭7 dom7 (not maj7)',
+      chipNames().indexOf('B♭7') !== -1 && chipNames().indexOf('B♭maj7') === -1,
+      chipNames().join(','));
+
+    /* spelling = sharp + key Db + harmony major → C♯ major family end-to-end */
+    setSel(w, d, 'keySel', 'Db');
+    await wait(40);
+    setSel(w, d, 'spellSel', 'sharp');
+    await wait(40);
+    setSel(w, d, 'cycleHarmonySel', 'major');
+    await wait(60);
+    const wantSharp = 'C♯maj7,D♯m7,E♯m7,F♯maj7,G♯7,A♯m7,B♯m7♭5';
+    check('U4: cycle honours state.spelling (Db+sharp → C♯ major chips)',
+      chipNames().slice().sort().join(',') === wantSharp.split(',').sort().join(','),
+      chipNames().join(','));
+    const prog = progressionRow();
+    check('U4: cycle Progression row honours state.spelling too',
+      prog && prog.indexOf('C♯maj7') !== -1 && prog.indexOf('D♭maj7') === -1,
+      prog);
+
+    check('U4: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+}
+
 /* ============================================================================ */
 (async function main() {
   console.log('Exploration suite — untested functionalities & corrupted settings');
@@ -1724,6 +1942,7 @@ async function partT() {
   if (run('R')) await partR();
   if (run('S')) await partS();
   if (run('T')) await partT();
+  if (run('U')) await partU();
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) {
     console.log('\nFAILURES:');

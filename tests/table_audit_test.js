@@ -67,8 +67,12 @@ const GT_ARPS = {
 /* diatonic 7th chords: [sym, semis] per degree, from music theory */
 const GT_DIATONIC_7 = {
   major:         [['maj7', [0, 4, 7, 11]], ['min7', [0, 3, 7, 10]], ['min7', [0, 3, 7, 10]], ['maj7', [0, 4, 7, 11]], ['dom7', [0, 4, 7, 10]], ['min7', [0, 3, 7, 10]], ['m7b5', [0, 3, 6, 10]]],
-  minor:         [['min7', [0, 3, 7, 10]], ['m7b5', [0, 3, 6, 10]], ['maj7', [0, 4, 7, 11]], ['min7', [0, 3, 7, 10]], ['min7', [0, 3, 7, 10]], ['maj7', [0, 4, 7, 11]], ['maj7', [0, 4, 7, 11]]],
-  harmonicMinor: [['minMaj7', [0, 3, 7, 11]], ['m7b5', [0, 3, 6, 10]], ['maj7s5', [0, 4, 8, 11]], ['min7', [0, 3, 7, 10]], ['dom7', [0, 4, 7, 10]], ['maj7', [0, 4, 7, 11]], ['m7b5', [0, 3, 6, 10]]]
+  /* VII in natural minor is a DOMINANT 7th (G7 in A minor: G-B-D-F).
+   * maj7 [0,4,7,11] would need F♯ — outside the parent scale. */
+  minor:         [['min7', [0, 3, 7, 10]], ['m7b5', [0, 3, 6, 10]], ['maj7', [0, 4, 7, 11]], ['min7', [0, 3, 7, 10]], ['min7', [0, 3, 7, 10]], ['maj7', [0, 4, 7, 11]], ['dom7', [0, 4, 7, 10]]],
+  /* VII in harmonic minor is a FULLY DIMINISHED 7th (G♯dim7 in A harmonic
+   * minor: G♯-B-D-F). m7b5 [0,3,6,10] would need F♯ — outside the parent. */
+  harmonicMinor: [['minMaj7', [0, 3, 7, 11]], ['m7b5', [0, 3, 6, 10]], ['maj7s5', [0, 4, 8, 11]], ['min7', [0, 3, 7, 10]], ['dom7', [0, 4, 7, 10]], ['maj7', [0, 4, 7, 11]], ['dim7', [0, 3, 6, 9]]]
 };
 const GT_DIATONIC_TRI = {
   major:         [['maj', [0, 4, 7]], ['min', [0, 3, 7]], ['min', [0, 3, 7]], ['maj', [0, 4, 7]], ['maj', [0, 4, 7]], ['min', [0, 3, 7]], ['dim', [0, 3, 6]]],
@@ -211,6 +215,33 @@ console.log('5. DIATONIC chord table');
     const [sym, semis] = GT_DIATONIC_TRI[parent][i];
     check(parent + ' deg ' + i + ' triad sym ' + sym, c.sym === sym, 'got ' + c.sym);
     eq(parent + ' deg ' + i + ' triad semis', c.semis, semis);
+  });
+});
+
+/* ---- 5b. STRUCTURAL invariant: diatonic chords are stacks of thirds
+ * THROUGH THE PARENT SCALE. Chord tone k sits two scale steps above tone
+ * k−1, so for every parent harmony, degree d and chord tone k:
+ *     (scale[d] + semi) % 12  ===  scale[(d + 2k) % 7]
+ * This is independent of the hardcoded GT tables above: it catches ANY
+ * chord whose semis contain a note outside the parent scale — e.g. the old
+ * natural-minor VII = maj7 [0,4,7,11] (Gmaj7 in A minor needs F♯, which is
+ * not in A Aeolian) and the old harmonic-minor VII = m7b5 [0,3,6,10]
+ * (G♯m7♭5 needs F♯, not in A harmonic minor). */
+const STACK_PARENTS = { major: 'ionian', minor: 'aeolian', harmonicMinor: 'harmonic' };
+Object.keys(STACK_PARENTS).forEach(parent => {
+  const scale = GT_SCALES[STACK_PARENTS[parent]];
+  const d = T.DIATONIC[parent];
+  if (!scale || !d) { check(parent + ' stack invariant inputs', false, 'missing scale or table'); return; }
+  [['chords3', 3], ['chords7', 4]].forEach(([depth, tones]) => {
+    d[depth].forEach((c, deg) => {
+      for (let k = 0; k < tones; k++) {
+        const tonePc = (scale[deg] + c.semis[k]) % 12;
+        const wantPc = scale[(deg + 2 * k) % 7];
+        check('stacked-thirds ' + parent + ' ' + depth + ' deg ' + deg + ' tone ' + k,
+          tonePc === wantPc,
+          'tone pc ' + tonePc + ' != scale-step pc ' + wantPc);
+      }
+    });
   });
 });
 

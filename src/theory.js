@@ -217,7 +217,7 @@ window.SA = window.SA || {};
         { deg: 3, sym: 'min7',  roman: 'iv',   semis: [0, 3, 7, 10] },
         { deg: 4, sym: 'min7',  roman: 'v',    semis: [0, 3, 7, 10] },
         { deg: 5, sym: 'maj7',  roman: 'VI',   semis: [0, 4, 7, 11] },
-        { deg: 6, sym: 'maj7',  roman: 'VII',  semis: [0, 4, 7, 11] }
+        { deg: 6, sym: 'dom7',  roman: 'VII',  semis: [0, 4, 7, 10] }
       ],
       chords3: [
         { deg: 0, sym: 'min', roman: 'i',    semis: [0, 3, 7] },
@@ -238,7 +238,7 @@ window.SA = window.SA || {};
         { deg: 3, sym: 'min7',    roman: 'iv',   semis: [0, 3, 7, 10] },
         { deg: 4, sym: 'dom7',    roman: 'V',    semis: [0, 4, 7, 10] },
         { deg: 5, sym: 'maj7',    roman: 'VI',   semis: [0, 4, 7, 11] },
-        { deg: 6, sym: 'm7b5',    roman: 'VIIø', semis: [0, 3, 6, 10] }
+        { deg: 6, sym: 'dim7',    roman: 'vii°', semis: [0, 3, 6, 9] }
       ],
       chords3: [
         { deg: 0, sym: 'min',  roman: 'i',    semis: [0, 3, 7] },
@@ -394,16 +394,19 @@ window.SA = window.SA || {};
   /* Diatonic chord names for a key: returns 7 entries
    * { degree, roman, name (e.g. 'Dm7'), rootPc, rootName, semis, sym }.
    * Chord roots are spelled from the PARENT scale's letters, so A minor
-   * yields Am7 Bm7♭5 CMaj7 Dm7 Em7 Fmaj7 GMaj7 (not A-major's C♯/F♯/G♯). */
-  function diatonicChords(keyId, parentScale, depth) {
+   * yields Am7 Bm7♭5 CMaj7 Dm7 Em7 Fmaj7 G7 (not A-major's C♯/F♯/G♯).
+   * mode ('auto' | 'sharp' | 'flat', default 'auto') controls the spelling
+   * of roots and chromatic fallbacks — e.g. 'sharp' respells Db major as
+   * C♯ major (C♯maj7, D♯m7, …). */
+  function diatonicChords(keyId, parentScale, depth, mode) {
     var k = KEY_BY_ID[keyId];
     var table = DIATONIC[parentScale];
     if (!k || !table) return [];
     var src = depth === 'triads' ? table.chords3 : table.chords7;
     var parentScaleId = parentScale === 'major' ? 'ionian'
       : parentScale === 'minor' ? 'aeolian' : 'harmonic';
-    var spelled = scaleDegreeNames(keyId, parentScaleId, 'auto');
-    var chrom = chromaticNames(keyId, 'auto');
+    var spelled = scaleDegreeNames(keyId, parentScaleId, mode || 'auto');
+    var chrom = chromaticNames(keyId, mode || 'auto');
     return src.map(function (c) {
       var semi = scaleSemiForDegree(parentScale, c.deg);
       var rootPc = (k.rootPc + semi) % 12;

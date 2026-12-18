@@ -472,8 +472,8 @@ footer {
   </footer>
 
 <script>
-window.SA_VERSION = "1.5.14";
-window.SA_BUILDDATE = "2026-12-18 18:25";
+window.SA_VERSION = "1.5.15";
+window.SA_BUILDDATE = "2026-12-18 19:10";
 </script>
 <script>
 /* ============================================================
@@ -695,7 +695,7 @@ window.SA = window.SA || {};
         { deg: 3, sym: 'min7',  roman: 'iv',   semis: [0, 3, 7, 10] },
         { deg: 4, sym: 'min7',  roman: 'v',    semis: [0, 3, 7, 10] },
         { deg: 5, sym: 'maj7',  roman: 'VI',   semis: [0, 4, 7, 11] },
-        { deg: 6, sym: 'maj7',  roman: 'VII',  semis: [0, 4, 7, 11] }
+        { deg: 6, sym: 'dom7',  roman: 'VII',  semis: [0, 4, 7, 10] }
       ],
       chords3: [
         { deg: 0, sym: 'min', roman: 'i',    semis: [0, 3, 7] },
@@ -716,7 +716,7 @@ window.SA = window.SA || {};
         { deg: 3, sym: 'min7',    roman: 'iv',   semis: [0, 3, 7, 10] },
         { deg: 4, sym: 'dom7',    roman: 'V',    semis: [0, 4, 7, 10] },
         { deg: 5, sym: 'maj7',    roman: 'VI',   semis: [0, 4, 7, 11] },
-        { deg: 6, sym: 'm7b5',    roman: 'VIIø', semis: [0, 3, 6, 10] }
+        { deg: 6, sym: 'dim7',    roman: 'vii°', semis: [0, 3, 6, 9] }
       ],
       chords3: [
         { deg: 0, sym: 'min',  roman: 'i',    semis: [0, 3, 7] },
@@ -872,16 +872,19 @@ window.SA = window.SA || {};
   /* Diatonic chord names for a key: returns 7 entries
    * { degree, roman, name (e.g. 'Dm7'), rootPc, rootName, semis, sym }.
    * Chord roots are spelled from the PARENT scale's letters, so A minor
-   * yields Am7 Bm7♭5 CMaj7 Dm7 Em7 Fmaj7 GMaj7 (not A-major's C♯/F♯/G♯). */
-  function diatonicChords(keyId, parentScale, depth) {
+   * yields Am7 Bm7♭5 CMaj7 Dm7 Em7 Fmaj7 G7 (not A-major's C♯/F♯/G♯).
+   * mode ('auto' | 'sharp' | 'flat', default 'auto') controls the spelling
+   * of roots and chromatic fallbacks — e.g. 'sharp' respells Db major as
+   * C♯ major (C♯maj7, D♯m7, …). */
+  function diatonicChords(keyId, parentScale, depth, mode) {
     var k = KEY_BY_ID[keyId];
     var table = DIATONIC[parentScale];
     if (!k || !table) return [];
     var src = depth === 'triads' ? table.chords3 : table.chords7;
     var parentScaleId = parentScale === 'major' ? 'ionian'
       : parentScale === 'minor' ? 'aeolian' : 'harmonic';
-    var spelled = scaleDegreeNames(keyId, parentScaleId, 'auto');
-    var chrom = chromaticNames(keyId, 'auto');
+    var spelled = scaleDegreeNames(keyId, parentScaleId, mode || 'auto');
+    var chrom = chromaticNames(keyId, mode || 'auto');
     return src.map(function (c) {
       var semi = scaleSemiForDegree(parentScale, c.deg);
       var rootPc = (k.rootPc + semi) % 12;
@@ -2452,10 +2455,13 @@ window.SA = window.SA || {};
     { key: 'sixth', label: '6/13' }
   ];
 
-  /* Map an interval label (R, b3, #5, bb7...) to a colour category */
+  /* Map an interval label (R, b3, #5, bb7, ♭7, ♯5...) to a colour category.
+   * Strip EVERY leading accidental (ASCII b/# and Unicode ♭/♯) so double
+   * accidentals like 'bb7' (dim7 arpeggio) classify as 'seventh', not
+   * 'passing'. */
   function intervalCategory(label) {
     if (!label) return 'passing';
-    var core = label.replace(/^[b#]/, '');
+    var core = label.replace(/^[b#♭♯]+/, '');
     switch (core) {
       case 'R': return 'root';
       case '3': return 'third';
@@ -3055,6 +3061,16 @@ window.SA = window.SA || {};
     var map = {};
     var r = rootPc();
     for (var i = 0; i < 12; i++) map[(r + i) % 12] = names[i];
+    /* Overlay the ACTIVE scale's/arpeggio's own note names so the fretboard
+     * dots match the Info Strip verbatim. The chromatic table above is the
+     * MAJOR-key signature spelling, so e.g. C Natural Minor would otherwise
+     * show D♯/G♯/A♯ on the board while the strip right underneath reads
+     * E♭/A♭/B♭. The cycle tab overlays its PARENT harmony's scale (the
+     * chords' tones all live in it), never the Scales-tab scaleId. */
+    var overlay = state.tab === 'arpeggios'
+      ? T.arpeggioNotes(state.key, state.arpId, state.spelling)
+      : T.scaleNotes(state.key, state.tab === 'cycle' ? cycleParentScaleId() : state.scaleId, state.spelling);
+    overlay.forEach(function (n) { map[n.pc] = n.name; });
     return map;
   }
 
@@ -3512,7 +3528,7 @@ window.SA = window.SA || {};
   var cycleOrderCache = {};
 
   function cycleChordsForLoop(loopIndex) {
-    var chords = T.diatonicChords(state.key, state.cycleHarmony, state.cycleDepth === 'triads' ? 'triads' : '7ths');
+    var chords = T.diatonicChords(state.key, state.cycleHarmony, state.cycleDepth === 'triads' ? 'triads' : '7ths', state.spelling);
     if (!chords.length) return chords;
     var seq;
     if (state.cycleOrder === 'random') {
@@ -4864,7 +4880,7 @@ window.SA = window.SA || {};
       if (rel) strip.appendChild(infoRow('Relatives', rel.major + ' major / ' + rel.minor + ' minor'));
       if (activeShape) strip.appendChild(infoRow('Position', activeShape.name));
     } else {
-      var chords = T.diatonicChords(state.key, state.cycleHarmony, state.cycleDepth === 'triads' ? 'triads' : '7ths');
+      var chords = T.diatonicChords(state.key, state.cycleHarmony, state.cycleDepth === 'triads' ? 'triads' : '7ths', state.spelling);
       strip.appendChild(infoRow('Walkthrough', state.key + ' ' +
         (state.cycleHarmony === 'major' ? 'Major' : state.cycleHarmony === 'minor' ? 'Natural Minor' : 'Harmonic Minor') +
         ' — ' + (state.cycleDepth === 'triads' ? 'Triads' : '7th Chords')));

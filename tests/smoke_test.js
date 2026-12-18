@@ -30,17 +30,28 @@ check('C major 7ths names', chords.map(c => c.name).join(',') === expected.join(
 check('roman numerals', chords.map(c => c.roman).join(',') === 'I,ii,iii,IV,V,vi,viiø',
   chords.map(c => c.roman));
 
-/* --- A natural minor 7ths: Am7 Bm7b5 Cmaj7 Dm7 Em7 Fmaj7 Gmaj7 --- */
+/* --- A natural minor 7ths: Am7 Bm7b5 Cmaj7 Dm7 Em7 Fmaj7 G7 ---
+ * (VII is a DOMINANT 7th: G-B-D-F. The old table had Gmaj7 [0,4,7,11],
+ * which needs F♯ — not in A natural minor.) */
 const am = T.diatonicChords('A', 'minor', '7ths');
 check('A minor 7ths', am.map(c => c.name).join(',') ===
-  'Am7,Bm7♭5,Cmaj7,Dm7,Em7,Fmaj7,Gmaj7', am.map(c => c.name));
+  'Am7,Bm7♭5,Cmaj7,Dm7,Em7,Fmaj7,G7', am.map(c => c.name));
+check('A minor VII is dom7 (G7), not maj7',
+  am[6].sym === 'dom7' && am[6].name === 'G7' &&
+  JSON.stringify(am[6].semis) === JSON.stringify([0, 4, 7, 10]),
+  am[6].sym + ' ' + am[6].name);
 
-/* --- A harmonic minor 7ths: AmMaj7 Bm7b5 Caug(maj7#5) Dm7 E7 Fmaj7 G#m7b5 --- */
+/* --- A harmonic minor 7ths: AmMaj7 Bm7b5 Caug(maj7#5) Dm7 E7 Fmaj7 G#dim7 ---
+ * (VII is a FULLY DIMINISHED 7th: G♯-B-D-F. The old table had G♯m7♭5
+ * [0,3,6,10], which needs F♯ — not in A harmonic minor.) */
 const ah = T.diatonicChords('A', 'harmonicMinor', '7ths');
 check('A harmonic minor has 7 chords', ah.length === 7, ah.length);
 check('A harmonic minor i is mMaj7', ah[0].name === 'AmMaj7', ah[0].name);
 check('A harmonic minor V is E7', ah[4].name === 'E7', ah[4].name);
-check('A harmonic minor VII is half-dim', /m7♭5/.test(ah[6].name), ah[6].name);
+check('A harmonic minor VII is dim7 (G♯dim7), not half-dim',
+  ah[6].sym === 'dim7' && ah[6].name === 'G♯dim7' && ah[6].roman === 'vii°' &&
+  JSON.stringify(ah[6].semis) === JSON.stringify([0, 3, 6, 9]),
+  ah[6].sym + ' ' + ah[6].name + ' ' + ah[6].roman);
 check('A harmonic minor roots use A-minor letters',
   ah.map(c => c.rootName).join(',') === 'A,B,C,D,E,F,G♯', ah.map(c => c.rootName));
 

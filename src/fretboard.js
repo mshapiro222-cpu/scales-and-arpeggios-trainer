@@ -36,10 +36,13 @@ window.SA = window.SA || {};
     { key: 'sixth', label: '6/13' }
   ];
 
-  /* Map an interval label (R, b3, #5, bb7...) to a colour category */
+  /* Map an interval label (R, b3, #5, bb7, ♭7, ♯5...) to a colour category.
+   * Strip EVERY leading accidental (ASCII b/# and Unicode ♭/♯) so double
+   * accidentals like 'bb7' (dim7 arpeggio) classify as 'seventh', not
+   * 'passing'. */
   function intervalCategory(label) {
     if (!label) return 'passing';
-    var core = label.replace(/^[b#]/, '');
+    var core = label.replace(/^[b#♭♯]+/, '');
     switch (core) {
       case 'R': return 'root';
       case '3': return 'third';
