@@ -20,6 +20,9 @@
  * Part H  'random' cycle order re-shuffles on every playthrough.
  * Part I  tap tempo (fake clock: averaging, gap reset, clamps) + keyboard
  *         shortcuts (space/s/m/d/b/g/arrows, modifier & focus guards).
+ * Part J  neck-focus clamp sliders (mutual clamping, presets, mid-play
+ *         rephrase), bass board toggle + persistence, slider BPM, restored
+ *         custom-pattern edit mode.
  *
  * Run via build.py or directly. Deterministic; exits non-zero on failure. */
 const fs = require('fs');
@@ -767,6 +770,124 @@ async function partI() {
   w.close();
 }
 
+/* ============================================================================
+ * PART J — neck-focus clamp sliders, bass board toggle, slider BPM,
+ *          restored custom-pattern edit mode
+ * ========================================================================== */
+async function partJ() {
+  console.log('\n=== (J) Clamp sliders & bass board ===');
+  const { w, d, errors, store } = await boot(null);
+  const st = () => w.SA.App.getState();
+  const tr = () => w.SA.Audio.transport;
+
+  /* --- mutual clamping on #clampControls (scales tab) --- */
+  const box = d.getElementById('clampControls');
+  const sliders = box.querySelectorAll('input[type=range]');
+  const minS = sliders[0], maxS = sliders[1];
+  const fire = el => el.dispatchEvent(new w.Event('input', { bubbles: true }));
+
+  check('J: default window 0-22', st().minFret === 0 && st().maxFret === 22,
+    st().minFret + '-' + st().maxFret);
+  minS.value = '20'; fire(minS);
+  check('J: min slider accepted', st().minFret === 20, 'minFret=' + st().minFret);
+  maxS.value = '5'; fire(maxS);
+  check('J: max clamps above min', st().maxFret === 21 && maxS.value === '21',
+    'maxFret=' + st().maxFret);
+  minS.value = '21'; fire(minS);
+  check('J: min clamps below max', st().minFret === 20 && minS.value === '20',
+    'minFret=' + st().minFret);
+  const lbls = box.querySelectorAll('.clamp-val');
+  check('J: value labels synced', lbls[0].textContent === '20' && lbls[1].textContent === '21',
+    lbls[0].textContent + '/' + lbls[1].textContent);
+
+  /* --- presets rebuild the sliders --- */
+  const preset = name => [...box.querySelectorAll('.preset-row .btn')].find(b => b.textContent === name);
+  preset('Pos 1').click();
+  check('J: Pos 1 preset -> 5-8', st().minFret === 5 && st().maxFret === 8,
+    st().minFret + '-' + st().maxFret);
+  const box2 = d.getElementById('clampControls');   /* rebuilt — re-query */
+  const sl2 = box2.querySelectorAll('input[type=range]');
+  check('J: sliders rebuilt at preset', sl2[0].value === '5' && sl2[1].value === '8');
+  preset('Full Neck').click();
+  check('J: Full Neck preset -> 0-22', st().minFret === 0 && st().maxFret === 22);
+
+  /* --- hideOutside checkbox --- */
+  const hideCb = d.getElementById('clampControls').querySelector('label.check input');
+  hideCb.checked = true;
+  hideCb.dispatchEvent(new w.Event('change', { bubbles: true }));
+  check('J: hideOutside on', st().hideOutside === true);
+  hideCb.checked = false;
+  hideCb.dispatchEvent(new w.Event('change', { bubbles: true }));
+  check('J: hideOutside off', st().hideOutside === false);
+
+  /* --- clamp change WHILE PLAYING: events rebuild, grid stays anchored.
+   * 'Mid' (7-12) selects the SAME auto shape as the default 0-22 window, so
+   * use 'Open' (0-4) which forces a different position — every fret must
+   * land inside the new window, and rephasing re-anchors the loop start. --- */
+  d.getElementById('playBtn').click();
+  await pump(w, 0.3);
+  const before = JSON.stringify(tr().getEvents(0));
+  preset('Open').click();
+  await pump(w, 0.3);
+  const evs = tr().getEvents(0);
+  check('J: events rebuilt after clamp change', evs.length > 0 && JSON.stringify(evs) !== before,
+    'before=' + before.length + 'B after=' + evs.length + 'B');
+  /* shapes are NOT clipped by the focus window (hideOutside exists because
+   * they extend past it) — but focusing Open must move the sequence DOWN the
+   * neck: the default 0-22 auto shape sat at frets 7-10. */
+  const oldMin = Math.min(...JSON.parse(before).map(e => e.fret));
+  const newMin = Math.min(...evs.map(e => e.fret));
+  check('J: Open focus moves sequence down the neck', newMin < oldMin,
+    'oldMin=' + oldMin + ' newMin=' + newMin + ' frets=' + evs.map(e => e.fret).join(','));
+  const gOnsets = w.__events.filter(e => e.freq > 0 && e.freq < 1000).map(e => e.time);
+  const first = Math.min(...gOnsets);
+  check('J: rephased events anchored to loop start',
+    Math.abs(first - tr()._startTime) < 0.02, 'first=' + first + ' start=' + tr()._startTime);
+  d.getElementById('playBtn').click();
+
+  /* --- bpmSlider direct manipulation --- */
+  const sl = d.getElementById('bpmSlider');
+  sl.value = '150';
+  sl.dispatchEvent(new w.Event('input', { bubbles: true }));
+  check('J: slider sets bpm', st().bpm === 150 && d.getElementById('bpmInput').value === '150',
+    'bpm=' + st().bpm);
+
+  /* --- bass board toggle + persistence --- */
+  const bbtn = d.getElementById('bassBoardBtn');
+  const bsec = d.getElementById('bassBoardSection');
+  check('J: bass board hidden by default', bsec.classList.contains('hidden'));
+  bbtn.click();
+  check('J: show -> section visible + label flips',
+    !bsec.classList.contains('hidden') && bbtn.textContent === 'Hide Bass Fretboard' &&
+    st().showBassBoard === true);
+  check('J: showBassBoard persisted', store[LS_KEY].indexOf('"showBassBoard":true') >= 0);
+  bbtn.click();
+  check('J: hide -> section hidden + label flips',
+    bsec.classList.contains('hidden') && bbtn.textContent === 'Show Bass Fretboard' &&
+    st().showBassBoard === false);
+
+  check('J: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+  w.close();
+
+  /* --- restored custom-pattern EDIT MODE boots clean.
+   * NOTE: 'custom' is not a pattern enum value — a finalized custom pattern
+   * takes precedence in currentPositions() under any pattern; the sanitizer
+   * correctly rejects bogus pattern strings, so save a valid one. --- */
+  const cp = [{ string: 0, fret: 3, midi: 55 }, { string: 1, fret: 0, midi: 52 },
+    { string: 2, fret: 0, midi: 47 }];
+  const boot2 = await boot({ pattern: 'up', patternEdit: true, customPatternScales: cp });
+  const st2 = () => boot2.w.SA.App.getState();
+  check('J2: edit mode restored', st2().patternEdit === true);
+  check('J2: valid pattern kept', st2().pattern === 'up', 'pattern=' + st2().pattern);
+  check('J2: custom pattern restored', JSON.stringify(st2().customPatternScales) === JSON.stringify(cp));
+  boot2.d.getElementById('playBtn').click();
+  await pump(boot2.w, 0.3);
+  check('J2: plays in restored edit mode', boot2.w.SA.Audio.transport.running);
+  check('J2: no errors in edit-mode boot', boot2.errors.length === 0,
+    boot2.errors.slice(0, 2).join(' | '));
+  boot2.w.close();
+}
+
 /* ============================================================================ */
 (async function main() {
   console.log('Exploration suite — untested functionalities & corrupted settings');
@@ -781,6 +902,7 @@ async function partI() {
   if (run('G')) await partG();
   if (run('H')) await partH();
   if (run('I')) await partI();
+  if (run('J')) await partJ();
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) {
     console.log('\nFAILURES:');
