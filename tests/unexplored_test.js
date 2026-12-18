@@ -1183,6 +1183,78 @@ async function partN() {
   w.close();
 }
 
+/* -------------------------------------------------------------------------- */
+/* O — Cross-tab clamp sync + arpeggio-tab pattern editing                     */
+/* Regression: the three neck-focus clamp boxes (scales/arpeggios/cycle) share */
+/* state.minFret/maxFret/hideOutside, but presets/sliders/checkboxes used to   */
+/* update only their own box — the hidden tabs kept stale sliders and a drag   */
+/* there silently overwrote the real state. Fix: clampUI registry +            */
+/* syncClampUI() on every writer. Also covers the arpeggio tab's customBtn2    */
+/* edit flow, which no suite had ever clicked.                                 */
+/* -------------------------------------------------------------------------- */
+async function partO() {
+  console.log('\n=== (O) Cross-tab clamp sync + arpeggio pattern editing ===');
+  const { w, d, errors } = await boot(null);
+  const st = () => w.SA.App.getState();
+  const slidersOf = cid => d.querySelectorAll('#' + cid + ' .clamp-row input[type="range"]');
+  const checkSync = (cid, label) => {
+    const sl = slidersOf(cid);
+    check('O: ' + label + ' sliders match state',
+      +sl[0].value === st().minFret && +sl[1].value === st().maxFret,
+      cid + ' min=' + sl[0].value + ' max=' + sl[1].value +
+      ' state=' + st().minFret + '/' + st().maxFret);
+  };
+
+  /* scales tab: apply 'Pos 1' preset (5-8) — the other two boxes must follow */
+  const preset = txt => Array.prototype.find.call(
+    d.querySelectorAll('#clampControls .preset-row button'), b => b.textContent === txt);
+  preset('Pos 1').click();
+  check('O: preset applied to state', st().minFret === 5 && st().maxFret === 8);
+  checkSync('clampControls', 'scales');
+  checkSync('clampControls2', 'arpeggios (stale before fix)');
+  checkSync('clampControls3', 'cycle (stale before fix)');
+
+  /* arpeggios tab: drag min slider to 7 — scales box follows */
+  d.querySelector('[data-tab="arpeggios"]').click();
+  const min2 = slidersOf('clampControls2')[0];
+  min2.value = '7';
+  min2.dispatchEvent(new w.Event('input', { bubbles: true }));
+  check('O: arpeggio slider edit applied', st().minFret === 7);
+  checkSync('clampControls', 'scales follows arpeggio edit');
+
+  /* hideOutside checkbox syncs across all boxes */
+  const hide1 = d.querySelector('#clampControls label.check input');
+  hide1.checked = true;
+  hide1.dispatchEvent(new w.Event('change', { bubbles: true }));
+  check('O: hideOutside applied', st().hideOutside === true);
+  check('O: hideOutside synced to other tabs',
+    d.querySelector('#clampControls2 label.check input').checked === true &&
+    d.querySelector('#clampControls3 label.check input').checked === true);
+
+  /* arpeggio-tab custom-pattern editing via customBtn2 (never tested before) */
+  d.getElementById('customBtn2').click();
+  check('O: arpeggio edit mode on', st().patternEdit === true);
+  check('O: shape picker disabled during edit', d.getElementById('shapeSel2').disabled === true);
+  d.querySelector('#guitarBoard2 .fb-hit[data-string="1"][data-fret="5"]')
+    .dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+  check('O: note picked into arpeggio pattern',
+    Array.isArray(st().customPatternArps) && st().customPatternArps.length === 1,
+    JSON.stringify(st().customPatternArps));
+  d.getElementById('customBtn2').click();
+  check('O: edit finalized, pattern kept',
+    st().patternEdit === false && st().customPatternArps && st().customPatternArps.length === 1);
+  check('O: picker stays disabled while pattern active',
+    d.getElementById('shapeSel2').disabled === true);
+  d.getElementById('customClearBtn2').click();
+  check('O: clear removes arpeggio pattern', st().customPatternArps === null);
+  check('O: picker re-enabled after clear', d.getElementById('shapeSel2').disabled === false);
+  check('O: scales pattern untouched (per-tab storage)', st().customPatternScales === null);
+
+  check('O: no errors across clamp/pattern ops', errors.length === 0,
+    errors.slice(0, 2).join(' | '));
+  w.close();
+}
+
 /* ============================================================================ */
 (async function main() {
   console.log('Exploration suite — untested functionalities & corrupted settings');
@@ -1202,6 +1274,7 @@ async function partN() {
   if (run('L')) await partL();
   if (run('M')) await partM();
   if (run('N')) await partN();
+  if (run('O')) await partO();
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) {
     console.log('\nFAILURES:');

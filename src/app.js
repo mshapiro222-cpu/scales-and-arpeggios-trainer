@@ -1214,13 +1214,28 @@ window.SA = window.SA || {};
         state.maxFret = sh.maxFret;
       }
     }
-    buildClampControls('clampControls');
-    buildClampControls('clampControls2');
-    buildClampControls('clampControls3');
+    syncClampUI();
     onClampChange();
   }
 
   /* ================= neck clamp ================= */
+
+  /* Live refs to every neck-focus clamp box (scales/arpeggios/cycle tabs).
+     They share state.minFret/maxFret/hideOutside, so any change must be
+     reflected in ALL boxes — otherwise the hidden tabs keep stale sliders and
+     dragging one silently overwrites the real state with the stale value. */
+  var clampUI = {};
+
+  function syncClampUI() {
+    Object.keys(clampUI).forEach(function (id) {
+      var u = clampUI[id];
+      u.minSlider.value = String(state.minFret);
+      u.maxSlider.value = String(state.maxFret);
+      u.minLbl.textContent = String(state.minFret);
+      u.maxLbl.textContent = String(state.maxFret);
+      u.hideCb.checked = state.hideOutside;
+    });
+  }
 
   function buildClampControls(containerId) {
     var box = $(containerId);
@@ -1235,14 +1250,12 @@ window.SA = window.SA || {};
 
     minSlider.addEventListener('input', function () {
       state.minFret = Math.min(+minSlider.value, state.maxFret - 1);
-      minSlider.value = String(state.minFret);
-      minLbl.textContent = String(state.minFret);
+      syncClampUI();
       onClampChange();
     });
     maxSlider.addEventListener('input', function () {
       state.maxFret = Math.max(+maxSlider.value, state.minFret + 1);
-      maxSlider.value = String(state.maxFret);
-      maxLbl.textContent = String(state.maxFret);
+      syncClampUI();
       onClampChange();
     });
 
@@ -1259,7 +1272,7 @@ window.SA = window.SA || {};
       var btn = el('button', { class: 'btn btn-sm', text: p[0] });
       btn.addEventListener('click', function () {
         state.minFret = p[1]; state.maxFret = p[2];
-        buildClampControls(containerId);
+        syncClampUI();
         onClampChange();
         saveSettings();
       });
@@ -1272,12 +1285,18 @@ window.SA = window.SA || {};
     hideCb.checked = state.hideOutside;
     hideCb.addEventListener('change', function () {
       state.hideOutside = hideCb.checked;
+      syncClampUI();
       refreshFretboards();
       saveSettings();
     });
     hideWrap.appendChild(hideCb);
     hideWrap.appendChild(document.createTextNode('Hide notes outside focus zone'));
     box.appendChild(hideWrap);
+
+    clampUI[containerId] = {
+      minSlider: minSlider, maxSlider: maxSlider,
+      minLbl: minLbl, maxLbl: maxLbl, hideCb: hideCb
+    };
   }
 
   function onClampChange() {
