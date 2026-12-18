@@ -1306,6 +1306,74 @@ async function partP() {
   w.close();
 }
 
+/* -------------------------------------------------------------------------- */
+/* Q — Display surfaces: fretboard legends, info strips, footer, swing wrap    */
+/* The cycle-banner bug (Part P) showed display surfaces can be missed by      */
+/* refresh chains, so pin: legends/infos alive at boot, repaint on key/arp     */
+/* changes, render on tab switch for all three tabs, footer version populated, */
+/* swing-wrap visibility following the feel toggle.                            */
+/* -------------------------------------------------------------------------- */
+async function partQ() {
+  console.log('\n=== (Q) Display surfaces: legends, info strips, footer, swing ===');
+  const { w, d, errors } = await boot(null);
+  const txt = id => (d.getElementById(id) || { textContent: '' }).textContent;
+
+  /* scales tab: legend + info strip alive at boot */
+  check('Q: scales legend rendered at boot',
+    d.querySelectorAll('#fbLegend .fb-legend-chip').length > 0);
+  check('Q: scales info strip rendered at boot', txt('infoStrip').indexOf('Scale') !== -1,
+    txt('infoStrip').slice(0, 40));
+
+  /* key change repaints the strip with the new key; legend stays valid */
+  setSel(w, d, 'keySel', 'G');
+  check('Q: info strip follows key change', txt('infoStrip').indexOf('G ') !== -1,
+    txt('infoStrip').slice(0, 40));
+  check('Q: legend survives key change',
+    d.querySelectorAll('#fbLegend .fb-legend-chip').length > 0);
+
+  /* arpeggios tab: its own legend + strip render on switch */
+  d.querySelector('[data-tab="arpeggios"]').click();
+  await wait(40);
+  check('Q: arpeggio legend rendered on tab switch',
+    d.querySelectorAll('#fbLegend2 .fb-legend-chip').length > 0);
+  check('Q: arpeggio info strip shows chord', txt('infoStrip2').indexOf('Chord') !== -1,
+    txt('infoStrip2').slice(0, 40));
+
+  /* changing the arpeggio repaints the strip */
+  setSel(w, d, 'arpSel', 'maj');
+  const arpBefore = txt('infoStrip2');
+  setSel(w, d, 'arpSel', 'min');
+  check('Q: arp change repaints info strip', txt('infoStrip2') !== arpBefore,
+    'before=' + arpBefore.slice(0, 30) + ' after=' + txt('infoStrip2').slice(0, 30));
+
+  /* cycle tab: legend + strip render on switch */
+  d.querySelector('[data-tab="cycle"]').click();
+  await wait(40);
+  check('Q: cycle legend rendered on tab switch',
+    d.querySelectorAll('#fbLegend3 .fb-legend-chip').length > 0);
+  check('Q: cycle info strip rendered', txt('infoStrip3').length > 0,
+    txt('infoStrip3').slice(0, 40));
+
+  /* footer version shows a real version string */
+  check('Q: footer version populated', /\d/.test(txt('footerVersion')), txt('footerVersion'));
+
+  /* swing wrap visibility follows the feel toggle (default swing=false) */
+  d.querySelector('[data-tab="scales"]').click();
+  await wait(40);
+  const wrap = d.getElementById('swingWrap');
+  check('Q: swing wrap hidden by default', wrap.classList.contains('hidden') === true);
+  d.getElementById('feelBtn').click();
+  check('Q: swing wrap shown after feel toggle',
+    wrap.classList.contains('hidden') === false);
+  d.getElementById('feelBtn').click();
+  check('Q: swing wrap hidden again after second toggle',
+    wrap.classList.contains('hidden') === true);
+
+  check('Q: no errors across display ops', errors.length === 0,
+    errors.slice(0, 2).join(' | '));
+  w.close();
+}
+
 /* ============================================================================ */
 (async function main() {
   console.log('Exploration suite — untested functionalities & corrupted settings');
@@ -1327,6 +1395,7 @@ async function partP() {
   if (run('N')) await partN();
   if (run('O')) await partO();
   if (run('P')) await partP();
+  if (run('Q')) await partQ();
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) {
     console.log('\nFAILURES:');
