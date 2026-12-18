@@ -1374,6 +1374,45 @@ async function partQ() {
   w.close();
 }
 
+/* -------------------------------------------------------------------------- */
+/* R — belowRoot positive effect on the scales loop                            */
+/* Part E proved belowRoot must NOT touch arpeggios; nothing proved it DOES    */
+/* change the scales output. scaleShapes() takes the flag, so the loop (and    */
+/* the fretboard) must differ when it is on, and toggling it back off must     */
+/* restore the exact original event list (round-trip identity).                */
+/* -------------------------------------------------------------------------- */
+async function partR() {
+  console.log('\n=== (R) belowRoot changes the scales loop ===');
+  const { w, d, errors } = await boot(null);
+  const tr = () => w.SA.Audio.transport;
+  const loopJson = () => JSON.stringify(
+    tr().getEvents(0).filter(e => e.chan === 'guitar').map(e => [e.step, e.midi]));
+
+  d.getElementById('playBtn').click();
+  await pump(w, 0.2);
+  const base = loopJson();
+  check('R: baseline loop exists', base !== '[]' && base.length > 4, 'len=' + base.length);
+
+  setCb(w, d, 'belowRootCb', true);
+  await wait(60);
+  const withBelow = loopJson();
+  check('R: belowRoot changes the scales loop', withBelow !== base,
+    'base len=' + base.length + ' withRoot len=' + withBelow.length);
+  check('R: loop still playing after toggle', tr().running === true);
+  check('R: board re-rendered with new notes',
+    d.querySelectorAll('#guitarBoard .fb-note').length > 0);
+
+  setCb(w, d, 'belowRootCb', false);
+  await wait(60);
+  check('R: toggling back restores the exact loop', loopJson() === base,
+    'len=' + loopJson().length + ' base len=' + base.length);
+
+  d.getElementById('playBtn').click();
+  check('R: no errors across belowRoot ops', errors.length === 0,
+    errors.slice(0, 2).join(' | '));
+  w.close();
+}
+
 /* ============================================================================ */
 (async function main() {
   console.log('Exploration suite — untested functionalities & corrupted settings');
@@ -1396,6 +1435,7 @@ async function partQ() {
   if (run('O')) await partO();
   if (run('P')) await partP();
   if (run('Q')) await partQ();
+  if (run('R')) await partR();
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) {
     console.log('\nFAILURES:');
