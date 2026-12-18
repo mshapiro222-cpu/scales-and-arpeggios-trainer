@@ -1340,13 +1340,29 @@ window.SA = window.SA || {};
       orderSel.appendChild(el('option', { value: o[0], text: o[1] }));
     });
     orderSel.value = state.cycleOrder;
-    orderSel.addEventListener('change', function () { state.cycleOrder = orderSel.value; if (A.transport.running) refreshEvents(); saveSettings(); });
+    orderSel.addEventListener('change', function () {
+      state.cycleOrder = orderSel.value;
+      /* the order mapping changed: drop the live-update memo and repaint the
+       * banner now, otherwise NOW/UP NEXT stay stale until the next chord
+       * boundary (the memo suppresses re-renders while idx is unchanged) */
+      _lastBannerLoop = _lastBannerIdx = -1;
+      if (state.tab === 'cycle') updateCycleBanner(0);
+      if (A.transport.running) refreshEvents();
+      saveSettings();
+    });
 
     var barsSel = $('cycleBarsSel');
     barsSel.innerHTML = '';
     ['1', '2', '4'].forEach(function (b) { barsSel.appendChild(el('option', { value: b, text: b + ' bar' + (b === '1' ? '' : 's') })); });
     barsSel.value = String(state.cycleBars);
-    barsSel.addEventListener('change', function () { state.cycleBars = +barsSel.value; if (A.transport.running) refreshEvents(); saveSettings(); });
+    barsSel.addEventListener('change', function () {
+      state.cycleBars = +barsSel.value;
+      /* chordSpan changed: same memo/banner treatment as the order handler */
+      _lastBannerLoop = _lastBannerIdx = -1;
+      if (state.tab === 'cycle') updateCycleBanner(0);
+      if (A.transport.running) refreshEvents();
+      saveSettings();
+    });
   }
 
   function updateCycleBanner(loopIndex) {

@@ -1255,6 +1255,57 @@ async function partO() {
   w.close();
 }
 
+/* -------------------------------------------------------------------------- */
+/* P — Live cycle banner repaint on order change                               */
+/* updateCycleBannerLive memoizes on (loopIdx, idx); the cycleOrderSel handler */
+/* used to change the order mapping without touching the memo, so NOW/UP NEXT  */
+/* kept showing the OLD order's chord until the next chord boundary. Fix:      */
+/* handlers invalidate the memo + repaint. Oracle: at chord idx 1, asc shows   */
+/* deg 1 while circle-of-4ths shows deg 3 — a mid-play asc->circle switch must */
+/* repaint to deg 3 immediately (stale = still deg 1).                         */
+/* -------------------------------------------------------------------------- */
+async function partP() {
+  console.log('\n=== (P) Live cycle banner: order change mid-play ===');
+  const { w, d, errors } = await boot(null);
+  const nowTxt = () => d.querySelector('#nowChord .banner-chord').textContent;
+  const nextTxt = () => d.querySelector('#nextChord .banner-chord').textContent;
+  const chips = () => Array.prototype.map.call(
+    d.querySelectorAll('#progressionStrip .prog-chip'), c => c.firstChild.textContent);
+
+  d.querySelector('[data-tab="cycle"]').click();
+  await wait(60);
+  setSel(w, d, 'cycleBarsSel', '1');    /* explicit: chordSpan = 4 beats */
+  d.getElementById('playBtn').click();
+  await pump(w, 2.9);                   /* 100 bpm -> beat ~4.8: chord idx 1 */
+
+  const ascChips = chips();
+  check('P: banner tracks playback (2nd chord under asc)',
+    nowTxt() === ascChips[1], 'now=' + nowTxt() + ' chips[1]=' + ascChips[1]);
+  check('P: beat progress bar advancing',
+    parseFloat(d.getElementById('beatProgress').style.width) > 0);
+
+  /* asc -> circle mid-play: NOW must repaint immediately (idx 1 maps to the
+   * 4th degree under circle-of-4ths); UP NEXT to the 7th degree */
+  setSel(w, d, 'cycleOrderSel', 'circle');
+  await wait(150);
+  check('P: order change repaints NOW immediately', nowTxt() === ascChips[3],
+    'now=' + nowTxt() + ' expected=' + ascChips[3] +
+    ' (stale would be ' + ascChips[1] + ')');
+  check('P: UP NEXT follows the new order', nextTxt() === ascChips[6],
+    'next=' + nextTxt() + ' expected=' + ascChips[6]);
+
+  /* bars 1 -> 4 mid-play: chordSpan 4 -> 16 beats drops idx to 0 at beat ~5 */
+  setSel(w, d, 'cycleBarsSel', '4');
+  await wait(150);
+  check('P: bars change keeps banner valid', nowTxt() === chips()[0],
+    'now=' + nowTxt() + ' chip0=' + chips()[0]);
+
+  d.getElementById('playBtn').click();
+  check('P: no errors across cycle banner ops', errors.length === 0,
+    errors.slice(0, 2).join(' | '));
+  w.close();
+}
+
 /* ============================================================================ */
 (async function main() {
   console.log('Exploration suite — untested functionalities & corrupted settings');
@@ -1275,6 +1326,7 @@ async function partO() {
   if (run('M')) await partM();
   if (run('N')) await partN();
   if (run('O')) await partO();
+  if (run('P')) await partP();
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) {
     console.log('\nFAILURES:');
