@@ -104,7 +104,10 @@ window.SA = window.SA || {};
 
   Board.prototype.build = function (container) {
     var s = this.state;
-    var W = this.labelW + (this.fretCount + 1) * this.cellW + 10;
+    /* v1.5.17: the neck spans exactly fretCount cells — [labelW, labelW +
+     * fretCount*cellW]. The old (fretCount + 1) * cellW left a phantom empty
+     * cell past the last fret line (a "23rd" cell on the 22-fret board). */
+    var W = this.labelW + this.fretCount * this.cellW + 10;
     var H = this.padTop + (this.strings.length - 1) * this.stringGap + this.padBottom;
     this.width = W; this.height = H;
 
@@ -117,7 +120,7 @@ window.SA = window.SA || {};
     /* neck background */
     var neck = el('rect', {
       x: this.labelW, y: this.padTop - 8,
-      width: (this.fretCount + 1) * this.cellW,
+      width: this.fretCount * this.cellW,
       height: (this.strings.length - 1) * this.stringGap + 16,
       rx: 4, fill: '#1a1410', stroke: '#3a2f28', 'stroke-width': 1
     });
@@ -183,10 +186,14 @@ window.SA = window.SA || {};
 
     /* strings — drawn highest pitch on top (standard tab orientation):
      * string index 0 (low E) sits at the BOTTOM row. */
+    /* v1.5.17: open-string names come from the active tuning's stringLabels
+     * (E♭ Standard, Drop D, bass...) instead of a hardcoded E-A-D-G-B-e. */
+    var tun = SA.Theory.TUNINGS[this.state.tuningId] || SA.Theory.TUNINGS.standard;
+    var tunLabels = tun.stringLabels || [];
     for (var i = 0; i < this.strings.length; i++) {
       var y = this.stringY(i);
       svg.appendChild(el('line', {
-        x1: this.labelW - 6, y1: y, x2: this.labelW + (this.fretCount + 1) * this.cellW, y2: y,
+        x1: this.labelW - 6, y1: y, x2: this.labelW + this.fretCount * this.cellW, y2: y,
         stroke: i % 2 === 0 ? '#8a7a68' : '#a89880',
         /* low strings (bottom rows) are physically thicker */
         'stroke-width': 1 + (this.strings.length - 1 - i) * 0.35
@@ -195,7 +202,7 @@ window.SA = window.SA || {};
       var lbl = el('text', {
         x: this.labelW - 12, y: y + 4, 'text-anchor': 'end', class: 'fb-stringlabel'
       });
-      lbl.textContent = ['E', 'A', 'D', 'G', 'B', 'e'][i] || '';
+      lbl.textContent = tunLabels[i] !== undefined ? tunLabels[i] : '';
       svg.appendChild(lbl);
     }
 
@@ -251,9 +258,24 @@ window.SA = window.SA || {};
     var self = this;
     if (!this.svg) return;
 
-    /* focus zone */
-    var fx = this.labelW + s.minFret * this.cellW;
-    var fw = (s.maxFret - s.minFret + 1) * this.cellW;
+    /* focus zone.
+     * Geometry convention: fret f (f >= 1) occupies the cell
+     * [labelW + (f-1)*cellW, labelW + f*cellW] with its dot centred at
+     * labelW + (f-0.5)*cellW; fret 0 (open strings) sits left of the nut at
+     * cellX(0) = labelW - 14. The old code started the rect at
+     * labelW + minFret*cellW, which is the LEFT EDGE OF fret minFret+1 — the
+     * highlight landed one fret too high (Pos 1, frets 5–8, lit frets 6–9 and
+     * left fret 5's dot outside the box). */
+    var fx, fw;
+    if (s.minFret === 0) {
+      /* window includes the open string: start just left of the open dot */
+      fx = Math.max(2, this.cellX(0) - 14);
+      fw = (this.labelW + s.maxFret * this.cellW) - fx;
+    } else {
+      /* start at the left edge of fret minFret's own cell */
+      fx = this.labelW + (s.minFret - 1) * this.cellW;
+      fw = (s.maxFret - s.minFret + 1) * this.cellW;
+    }
     this.focusRect.setAttribute('x', fx);
     this.focusRect.setAttribute('width', Math.max(0, fw));
 

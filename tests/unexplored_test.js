@@ -27,6 +27,17 @@
  *         cycle board / Walking Bass used the Scales-tab scaleId instead of
  *         the cycle harmony; bass 'follow' smeared chord 0's arpeggio over
  *         every bar (Dm7 played as Dmaj7). Differential oracles included.
+ * Part U  cycle chips honour state.spelling (sharp/flat key spellings).
+ * Part V  v1.5.17 fixes: focusRect off-by-one-fret shift, tuning-accurate
+ *         open-string labels, custom-pattern MIDI recomputed from the active
+ *         tuning. Geometry oracles hardcoded from the documented cell layout
+ *         (guitar board labelW 34 / cellW 46 / 22 frets): for every preset
+ *         window (0-4, 5-8, 7-12, 12-17, 0-22) every in-window dot's cx lies
+ *         strictly inside the focusRect and every out-of-window dot's cx
+ *         strictly outside; neck/viewBox/string widths carry no phantom 23rd
+ *         cell. Tuning switch shows TUNINGS[id].stringLabels (bass always
+ *         E A D G). Custom pattern (0,0) picked under E Standard sounds
+ *         MIDI 38 (D2) after switching to Drop D, not the stale cached 40.
  *
  * Run via build.py or directly. Deterministic; exits non-zero on failure. */
 const fs = require('fs');
@@ -2060,6 +2071,177 @@ async function partU() {
   }
 }
 
+/* ============================================================================
+ * Part V — v1.5.17 fixes: focusRect off-by-one-fret shift, tuning-accurate
+ * open-string labels, custom-pattern MIDI recomputed from the active tuning.
+ *
+ * V1  focus-zone geometry oracle. Hardcoded cell geometry (guitar board:
+ *     labelW 34, cellW 46, 22 frets): fret f>=1 spans
+ *     [labelW+(f-1)*cellW, labelW+f*cellW] with its dot centred at
+ *     labelW+(f-0.5)*cellW; the open dot sits at labelW-14. For every preset
+ *     window (0-4, 5-8, 7-12, 12-17, 0-22) the focusRect must equal the
+ *     hardcoded [x, x+width] below, EVERY in-window dot's cx strictly inside,
+ *     every out-of-window dot's cx strictly outside. (Pre-fix fx =
+ *     labelW + minFret*cellW lit frets minFret+1..maxFret+1 and left the
+ *     minFret dot out — Pos 1 frets 5-8 highlighted frets 6-9.) Also asserts
+ *     the neck/viewBox/string widths no longer carry a phantom 23rd cell.
+ * V2  open-string labels follow the tuning: switching through standard/
+ *     dropd/eb must show TUNINGS[id].stringLabels (hardcoded expectations
+ *     too); the bass board always shows E A D G.
+ * V3  custom pattern transposes with the tuning: pick (0,0) under E
+ *     Standard (MIDI 40), switch to Drop D — the scheduled guitar event
+ *     must be MIDI 38, not the stale cached 40.
+ * ============================================================================ */
+async function partV() {
+  /* ---- V1: focusRect geometry oracle across every preset window ---- */
+  {
+    const { w, d, errors } = await boot(null);
+    /* hardcoded ground truth, NOT derived from app code:
+     * guitar Board defaults labelW=34, cellW=46, fretCount=22 */
+    const LABELW = 34, CELLW = 46;
+    const dotCx = f => f === 0 ? LABELW - 14 : LABELW + (f - 0.5) * CELLW;
+    const windows = [
+      { preset: 'Open',      label: '0-4',   lo: 0,  hi: 4,  x: 6,   right: 218 },
+      { preset: 'Pos 1',     label: '5-8',   lo: 5,  hi: 8,  x: 218, right: 402 },
+      { preset: 'Mid',       label: '7-12',  lo: 7,  hi: 12, x: 310, right: 586 },
+      { preset: 'High',      label: '12-17', lo: 12, hi: 17, x: 540, right: 816 },
+      { preset: 'Full Neck', label: '0-22',  lo: 0,  hi: 22, x: 6,   right: 1046 }
+    ];
+    const presetBtn = name => Array.from(d.querySelectorAll('#clampControls .preset-row button'))
+      .find(b => b.textContent === name);
+    for (const win of windows) {
+      presetBtn(win.preset).click();
+      await wait(40);
+      const st = () => w.SA.App.getState();
+      check('V1: preset ' + win.preset + ' sets the window to ' + win.label,
+        st().minFret === win.lo && st().maxFret === win.hi,
+        st().minFret + '-' + st().maxFret);
+      const fr = d.querySelector('#guitarBoard .fb-svg rect[stroke-dasharray]');
+      const fx = parseFloat(fr.getAttribute('x')), fw = parseFloat(fr.getAttribute('width'));
+      check('V1: window ' + win.label + ' focusRect x === ' + win.x, fx === win.x, 'fx=' + fx);
+      check('V1: window ' + win.label + ' focusRect right edge === ' + win.right,
+        fx + fw === win.right, 'right=' + (fx + fw));
+      const insideBad = [], outsideBad = [];
+      for (let s = 0; s < 6; s++) {
+        for (let f = 0; f <= 22; f++) {
+          const dot = d.querySelector('#guitarBoard .fb-note[data-string="' + s + '"][data-fret="' + f + '"] .fb-dot');
+          const cx = parseFloat(dot.getAttribute('cx'));
+          /* sanity: the rendered dot centre matches the documented geometry */
+          if (Math.abs(cx - dotCx(f)) > 0.01) { insideBad.push('geom ' + s + ':' + f + ' cx=' + cx); continue; }
+          const inWin = f >= win.lo && f <= win.hi;
+          const inside = cx > fx && cx < fx + fw;   /* STRICT */
+          if (inWin && !inside) insideBad.push(s + ':' + f + ' cx=' + cx);
+          if (!inWin && inside) outsideBad.push(s + ':' + f + ' cx=' + cx);
+        }
+      }
+      check('V1: window ' + win.label + ' — all in-window dots strictly inside focusRect',
+        insideBad.length === 0, insideBad.slice(0, 3).join(' '));
+      check('V1: window ' + win.label + ' — all out-of-window dots strictly outside focusRect',
+        outsideBad.length === 0, outsideBad.slice(0, 3).join(' '));
+    }
+    /* phantom-cell fix: neck/viewBox/strings span exactly fretCount cells */
+    const gsvg = d.querySelector('#guitarBoard .fb-svg');
+    const gvbw = parseFloat(gsvg.getAttribute('viewBox').split(/\s+/)[2]);
+    check('V1: guitar viewBox width === 34 + 22*46 + 10 === 1056 (no phantom 23rd cell)',
+      gvbw === 1056, 'viewBox W=' + gvbw);
+    const neck = gsvg.querySelector('rect');           /* first rect = neck */
+    check('V1: guitar neck width === 22*46 === 1012', parseFloat(neck.getAttribute('width')) === 1012,
+      'neck w=' + neck.getAttribute('width'));
+    const gstrings = gsvg.querySelectorAll('line');    /* 22 fret lines, then 6 strings */
+    const lastGString = gstrings[gstrings.length - 1];
+    check('V1: guitar string lines end at the last fret line (1046)',
+      parseFloat(lastGString.getAttribute('x2')) === 1046, 'x2=' + lastGString.getAttribute('x2'));
+    /* bass board: labelW 34, cellW 50, 20 frets → 34 + 20*50 + 10 = 1044 */
+    const bsvg = d.querySelector('#bassBoard .fb-svg');
+    const bviewBox = bsvg.getAttribute('viewBox').split(/\s+/).map(Number);
+    check('V1: bass viewBox width === 34 + 20*50 + 10 === 1044', bviewBox[2] === 1044, 'W=' + bviewBox[2]);
+    check('V1: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+
+  /* ---- V2: open-string labels follow the active tuning ---- */
+  {
+    const { w, d, errors } = await boot(null);
+    const T = w.SA.Theory;
+    const labels = sel => Array.from(d.querySelectorAll(sel + ' .fb-stringlabel')).map(t => t.textContent);
+    /* hardcoded ground truth for every tuning */
+    const expected = {
+      standard: ['E', 'A', 'D', 'G', 'B', 'e'],
+      dropd:    ['D', 'A', 'D', 'G', 'B', 'e'],
+      eb:       ['E♭', 'A♭', 'D♭', 'G♭', 'B♭', 'e♭'],
+      bass:     ['E', 'A', 'D', 'G']
+    };
+    check('V2: theory TUNINGS carry stringLabels',
+      Object.keys(expected).every(id => T.TUNINGS[id].stringLabels &&
+        T.TUNINGS[id].stringLabels.join(',') === expected[id].join(',')),
+      JSON.stringify(Object.keys(T.TUNINGS).map(id => id + '=' + (T.TUNINGS[id].stringLabels || []).join('/'))));
+    check('V2: default board shows E A D G B e', labels('#guitarBoard').join(',') === expected.standard.join(','),
+      labels('#guitarBoard').join(','));
+    check('V2: bass board shows E A D G', labels('#bassBoard').join(',') === expected.bass.join(','),
+      labels('#bassBoard').join(','));
+    for (const id of ['dropd', 'eb', 'standard']) {
+      setSel(w, d, 'tuneSel', id);
+      await wait(60);
+      check('V2: ' + id + ' board labels === stringLabels',
+        labels('#guitarBoard').join(',') === expected[id].join(','), labels('#guitarBoard').join(','));
+      check('V2: ' + id + ' board labels === TUNINGS.stringLabels',
+        labels('#guitarBoard').join(',') === (T.TUNINGS[id].stringLabels || []).join(','),
+        labels('#guitarBoard').join(','));
+    }
+    check('V2: bass labels stay E A D G after guitar tuning switches',
+      labels('#bassBoard').join(',') === expected.bass.join(','), labels('#bassBoard').join(','));
+    check('V2: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+
+  /* ---- V3: custom pattern MIDI is recomputed from the ACTIVE tuning ---- */
+  {
+    const { w, d, errors } = await boot(null);
+    const T = w.SA.Theory;
+    const st = () => w.SA.App.getState();
+    const tr = () => w.SA.Audio.transport;
+    /* prime the transport so getEvents is wired (same as custom_pattern_test) */
+    d.getElementById('playBtn').click();
+    await wait(40);
+    d.getElementById('playBtn').click();
+    await wait(20);
+    check('V3: transport.getEvents available after priming', typeof tr().getEvents === 'function');
+
+    /* pick (0,0) — open low string — under E Standard */
+    d.getElementById('customBtn').click();
+    const hit = d.querySelector('#guitarBoard .fb-hit[data-string="0"][data-fret="0"]');
+    hit.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+    d.getElementById('customBtn').click();   /* Done */
+    await wait(40);
+    check('V3: pattern remembers the (0,0) cell',
+      st().customPatternScales.length === 1 &&
+      st().customPatternScales[0].string === 0 && st().customPatternScales[0].fret === 0,
+      JSON.stringify(st().customPatternScales));
+    let evs = tr().getEvents(0).filter(e => e.chan === 'guitar');
+    check('V3: under E Standard the loop plays MIDI 40 (E2)',
+      evs.length === 1 && evs[0].midi === 40, JSON.stringify(evs.map(e => e.midi)));
+
+    /* switch to Drop D — the SAME cell must now sound D2 (38) */
+    setSel(w, d, 'tuneSel', 'dropd');
+    await wait(60);
+    check('V3: tuning switch applied', st().tuning === 'dropd', st().tuning);
+    evs = tr().getEvents(0).filter(e => e.chan === 'guitar');
+    check('V3: under Drop D the loop plays MIDI 38 (D2), not stale 40',
+      evs.length === 1 && evs[0].midi === 38 && evs[0].midi === T.midiForPosition('dropd', 0, 0),
+      JSON.stringify(evs.map(e => e.midi)));
+
+    /* switching back restores E2 — the cell is tuning-independent */
+    setSel(w, d, 'tuneSel', 'standard');
+    await wait(60);
+    evs = tr().getEvents(0).filter(e => e.chan === 'guitar');
+    check('V3: back under E Standard the loop plays MIDI 40 again',
+      evs.length === 1 && evs[0].midi === 40, JSON.stringify(evs.map(e => e.midi)));
+
+    check('V3: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+}
+
 /* ============================================================================ */
 (async function main() {
   console.log('Exploration suite — untested functionalities & corrupted settings');
@@ -2086,6 +2268,7 @@ async function partU() {
   if (run('S')) await partS();
   if (run('T')) await partT();
   if (run('U')) await partU();
+  if (run('V')) await partV();
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) {
     console.log('\nFAILURES:');

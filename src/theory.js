@@ -490,12 +490,19 @@ window.SA = window.SA || {};
    * v1.1.2: pitch classes are DERIVED from the MIDI numbers below — there is
    * deliberately no hand-maintained pcs array. (In v1.0.0–v1.1.1 a hand-typed
    * pcs array had drifted 2 semitones low on the D/G/high-E strings, which
-   * mislabeled fretboard dots and put wrong notes into scale shapes.) */
+   * mislabeled fretboard dots and put wrong notes into scale shapes.)
+   * v1.5.17: `stringLabels` gives each tuning's open-string names so the
+   * fretboard renders tuning-accurate labels (E♭ Standard shows E♭/A♭/...,
+   * Drop D shows D on the low string) instead of a hardcoded E-A-D-G-B-e. */
   TUNINGS = {
-    standard: { label: 'E Standard',  midis: [40, 45, 50, 55, 59, 64] },
-    eb:       { label: 'E♭ Standard', midis: [39, 44, 49, 54, 58, 63] },
-    dropd:    { label: 'Drop D',      midis: [38, 45, 50, 55, 59, 64] },
-    bass:     { label: 'Bass E-A-D-G', midis: [28, 33, 38, 43] }
+    standard: { label: 'E Standard',  midis: [40, 45, 50, 55, 59, 64],
+      stringLabels: ['E', 'A', 'D', 'G', 'B', 'e'] },
+    eb:       { label: 'E♭ Standard', midis: [39, 44, 49, 54, 58, 63],
+      stringLabels: ['E♭', 'A♭', 'D♭', 'G♭', 'B♭', 'e♭'] },
+    dropd:    { label: 'Drop D',      midis: [38, 45, 50, 55, 59, 64],
+      stringLabels: ['D', 'A', 'D', 'G', 'B', 'e'] },
+    bass:     { label: 'Bass E-A-D-G', midis: [28, 33, 38, 43],
+      stringLabels: ['E', 'A', 'D', 'G'] }
   };
   Object.keys(TUNINGS).forEach(function (id) {
     var t = TUNINGS[id];

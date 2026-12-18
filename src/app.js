@@ -316,8 +316,15 @@ window.SA = window.SA || {};
     /* user-customized pattern (picked note-by-note on the fretboard) */
     var cp = currentCustomPattern();
     if (cp && cp.length) {
+      /* v1.5.17: recompute each note's MIDI from the ACTIVE tuning instead of
+       * replaying the cached p.midi captured when the note was picked. A
+       * pattern picked under E Standard must transpose with a tuning switch:
+       * (string 0, fret 0) sounds D2 (MIDI 38) under Drop D, not the stale
+       * E2 (40). Only the string/fret cells are remembered — the pitch they
+       * mean always comes from the current tuning. */
       return cp.map(function (p) {
-        return { string: p.string, fret: p.fret, pc: p.midi % 12, midi: p.midi };
+        var midi = T.midiForPosition(state.tuning, p.string, p.fret);
+        return { string: p.string, fret: p.fret, pc: midi % 12, midi: midi };
       });
     }
     var shapes = computeShapes();
