@@ -146,6 +146,7 @@ TEST_SUITE = [
     "tests/subdivision_timing_test.js",
     "tests/custom_pattern_test.js",
     "tests/rhythm_chaos_test.js",
+    "tests/unexplored_test.js",
 ]
 
 

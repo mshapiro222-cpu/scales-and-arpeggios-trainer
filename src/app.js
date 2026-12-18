@@ -81,14 +81,102 @@ window.SA = window.SA || {};
     try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch (e) {}
   }
 
+  /* Validate one saved value against its factory-default contract.
+   * Never throws, never returns undefined: anything unrecognized falls back
+   * to the default, numbers are clamped to their sane range. */
+  function sanitizeSetting(k, v) {
+    var d = DEFAULT_STATE[k];
+    if (v === null || v === undefined) return d;
+    if (typeof d === 'boolean') return (v === true || v === false) ? v : d;
+    if (typeof d === 'number') {
+      if (typeof v !== 'number' || !isFinite(v)) return d;
+      switch (k) {
+        case 'bpm': return Math.min(240, Math.max(40, Math.round(v)));
+        case 'subdivision': return (v === 1 || v === 2 || v === 3 || v === 4) ? v : d;
+        case 'cycleBars': return (v === 1 || v === 2 || v === 4) ? v : d;
+        case 'speedStep': return (v === 2 || v === 5) ? v : d;
+        case 'speedEvery': return (v === 1 || v === 2 || v === 4 || v === 8) ? v : d;
+        case 'swingRatio': return (v > 0.5 && v < 0.8) ? v : d;
+        case 'minFret': return Math.min(21, Math.max(0, Math.round(v)));
+        case 'maxFret': return Math.min(22, Math.max(1, Math.round(v)));
+        case 'shapeFret': return Math.min(22, Math.max(0, Math.round(v)));
+        case 'shapeSpan': return Math.min(8, Math.max(2, Math.round(v)));
+        default: return d;
+      }
+    }
+    if (typeof d === 'string') {
+      switch (k) {
+        case 'key': return T.KEY_BY_ID[v] ? v : d;
+        case 'tuning': return T.TUNINGS[v] ? v : d;
+        case 'scaleId': return T.SCALE_BY_ID[v] ? v : d;
+        case 'arpId': return T.ARP_BY_ID[v] ? v : d;
+        case 'tab': return (v === 'scales' || v === 'arpeggios' || v === 'cycle') ? v : d;
+        case 'spelling': return (v === 'auto' || v === 'sharp' || v === 'flat') ? v : d;
+        case 'pattern': return (v === 'up' || v === 'down' || v === 'updown' || v === 'three' ||
+          v === 'four' || v === 'random' || v === 'shape') ? v : d;
+        case 'shapeMode': return (v === 'auto' || v === 'off' || v === 'manual') ? v : d;
+        case 'labelMode': return (v === 'notes' || v === 'intervals') ? v : d;
+        case 'metroFeel': return (v === 'all' || v === 'backbeat') ? v : d;
+        case 'metroTone': return A.METRO_TONES[v] ? v : d;
+        case 'guitarTone': return A.GUITAR_TONES[v] ? v : d;
+        case 'bassTone': return A.BASS_TONES[v] ? v : d;
+        case 'bassPattern': return B.PATTERNS[v] ? v : d;
+        case 'droneTone': return A.DRONE_TONES[v] ? v : d;
+        case 'droneVoicing': return (v === 'root' || v === 'power' || v === 'pad') ? v : d;
+        case 'cycleHarmony': return (v === 'major' || v === 'minor' || v === 'harmonicMinor') ? v : d;
+        case 'cycleDepth': return (v === '7ths' || v === 'triads') ? v : d;
+        case 'cycleOrder': return (v === 'asc' || v === 'desc' || v === 'circle' || v === 'random') ? v : d;
+        default: return d;
+      }
+    }
+    if (k === 'shapeSel') {
+      if (typeof v === 'object' && typeof v.string === 'number' && typeof v.fret === 'number' &&
+          v.string >= 0 && v.string <= 5 && v.fret >= 0 && v.fret <= 24) {
+        return { string: Math.round(v.string), fret: Math.round(v.fret) };
+      }
+      return d;
+    }
+    if (k === 'customPatternScales' || k === 'customPatternArps') {
+      if (!Array.isArray(v)) return d;
+      var clean = [];
+      for (var i = 0; i < v.length; i++) {
+        var p = v[i];
+        if (p && typeof p === 'object' &&
+            Number.isInteger(p.string) && p.string >= 0 && p.string <= 5 &&
+            Number.isInteger(p.fret) && p.fret >= 0 && p.fret <= 24 &&
+            Number.isInteger(p.midi) && p.midi >= 0 && p.midi <= 127) {
+          clean.push({ string: p.string, fret: p.fret, midi: p.midi });
+        }
+      }
+      return clean.length ? clean : d;
+    }
+    return d;
+  }
+
   function loadSettings() {
     try {
       var raw = localStorage.getItem(LS_KEY);
       if (!raw) return;
       var saved = JSON.parse(raw);
-      Object.keys(saved).forEach(function (k) {
-        if (k in state) state[k] = saved[k];
+      if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return;
+      /* Iterate DEFAULT_STATE's OWN keys — not the saved object's — so unknown
+       * keys and '__proto__' entries in a corrupt/hand-edited save are rejected
+       * outright, and every value passes through sanitizeSetting before it can
+       * reach state (a bogus key/scaleId/tuning used to crash the whole app). */
+      var repaired = 0;
+      Object.keys(DEFAULT_STATE).forEach(function (k) {
+        if (!Object.prototype.hasOwnProperty.call(saved, k)) return;
+        var safe = sanitizeSetting(k, saved[k]);
+        if (JSON.stringify(safe) !== JSON.stringify(saved[k])) repaired++;
+        state[k] = safe;
       });
+      /* Reconcile the fret window: a corrupt save could store an inverted or
+       * degenerate range even when both ends are individually valid. */
+      if (state.minFret >= state.maxFret) {
+        state.maxFret = Math.max(state.minFret + 1, Math.min(22, state.maxFret));
+        repaired++;
+      }
+      if (repaired) saveSettings();
     } catch (e) {}
   }
 
@@ -169,7 +257,7 @@ window.SA = window.SA || {};
   function activeShapeIndex(shapes) {
     if (!shapes.length) return -1;
     if (state.shapeMode === 'manual') {
-      var sel = state.shapeSel;
+      var sel = state.shapeSel || { string: -1, fret: -1 };
       for (var i = 0; i < shapes.length; i++) {
         if (shapes[i].anchorString === sel.string && shapes[i].anchorFret === sel.fret) return i;
       }
@@ -764,7 +852,23 @@ window.SA = window.SA || {};
     var inp = $('bpmInput'), sl = $('bpmSlider');
     if (inp) inp.value = String(state.bpm);
     if (sl) sl.value = String(state.bpm);
+    updateSpeedHint();
     saveSettings();
+  }
+
+  /* Speed-trainer feedback: the ramp is clamped at 240 BPM, so surface it
+   * instead of silently stalling when the trainer reaches the ceiling. */
+  function updateSpeedHint() {
+    var hint = $('speedHint');
+    if (!hint) return;
+    var msg = '', warn = false;
+    if (state.speedOn) {
+      if (state.bpm >= 240) { msg = 'At max tempo (240) — ramp paused'; warn = true; }
+      else if (state.bpm + state.speedStep > 240) { msg = 'Next ramp stops at the 240 ceiling'; }
+    }
+    hint.textContent = msg;
+    hint.classList.toggle('hidden', !msg);
+    hint.classList.toggle('warn', warn);
   }
 
   function toggleFeel() {
@@ -1398,7 +1502,7 @@ window.SA = window.SA || {};
       var onWrap = el('label', { class: 'check' });
       var cb = el('input', { type: 'checkbox', id: 'speedCb' });
       cb.checked = state.speedOn;
-      cb.addEventListener('change', function () { state.speedOn = cb.checked; saveSettings(); });
+      cb.addEventListener('change', function () { state.speedOn = cb.checked; updateSpeedHint(); saveSettings(); });
       onWrap.appendChild(cb); onWrap.appendChild(document.createTextNode('Auto BPM ramp'));
       g.appendChild(onWrap);
 
@@ -1407,7 +1511,7 @@ window.SA = window.SA || {};
         stepSel.appendChild(el('option', { value: o[0], text: o[1] }));
       });
       stepSel.value = String(state.speedStep);
-      stepSel.addEventListener('change', function () { state.speedStep = +stepSel.value; saveSettings(); });
+      stepSel.addEventListener('change', function () { state.speedStep = +stepSel.value; updateSpeedHint(); saveSettings(); });
       g.appendChild(stepSel);
 
       var everySel = el('select', { id: 'speedEverySel' });
@@ -1415,8 +1519,12 @@ window.SA = window.SA || {};
         everySel.appendChild(el('option', { value: n, text: 'every ' + n + ' loop' + (n === '1' ? '' : 's') }));
       });
       everySel.value = String(state.speedEvery);
-      everySel.addEventListener('change', function () { state.speedEvery = +everySel.value; saveSettings(); });
+      everySel.addEventListener('change', function () { state.speedEvery = +everySel.value; updateSpeedHint(); saveSettings(); });
       g.appendChild(everySel);
+
+      var hint = el('span', { id: 'speedHint', class: 'speed-hint hidden' });
+      g.appendChild(hint);
+      updateSpeedHint();
     }));
 
     /* bass fretboard toggle */
@@ -1851,6 +1959,11 @@ window.SA = window.SA || {};
     updateCustomUI();
     var brc = $('belowRootCb');
     if (brc) brc.checked = !!state.belowRoot;
+
+    /* A cycle-tab boot must show the progression immediately: the strip is
+     * only populated by updateCycleBanner, which tab-switch and playback
+     * call — without this the banner sat empty on a restored cycle session. */
+    if (state.tab === 'cycle') updateCycleBanner(0);
   }
 
   /* Reset everything — state, mixer, transport and UI — back to the factory

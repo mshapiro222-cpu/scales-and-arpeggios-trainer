@@ -1,0 +1,626 @@
+/* Exploration suite — functionalities not yet exercised by the other suites.
+ *
+ * Part A  corrupted / legacy localStorage: every setting key is attacked with
+ *         out-of-range, wrong-type, bogus-enum, inverted and malformed values.
+ *         Oracle: the app must boot, keep a SANE state (valid enums/ranges),
+ *         and play without a single page error. (loadSettings originally copied
+ *         raw saved values into state unchecked — this part found that.)
+ * Part B  speed trainer end-to-end: ramp per loop, clamp at 240, off-toggle,
+ *         speedEvery phase. (speedCb/speedStep had zero coverage.)
+ * Part C  cycle tab WHILE PLAYING: cycleBars/order/harmony/depth/key changes
+ *         mid-play, bass on cycle, banner. (The chaos harness never entered
+ *         the cycle tab.)
+ * Part D  count-in: music starts exactly one bar late, count bar is silent
+ *         (metro off), subdivision change mid-count-in.
+ * Part E  arpeggios tab: belowRoot isolation, custom pattern on arps,
+ *         pattern='shape' with shapeMode='off'.
+ * Part F  metronome feel: 'click' tone exposes accents as 2200/1600 Hz —
+ *         verify backbeat accents lands on beats 2 & 4.
+ * Part G  tab-switch stress with drone + bass running.
+ *
+ * Run via build.py or directly. Deterministic; exits non-zero on failure. */
+const fs = require('fs');
+const path = require('path');
+const { JSDOM, VirtualConsole } = require('jsdom');
+
+const htmlPath = process.env.HTML_PATH || path.join(__dirname, '..', 'Scales_and_Arpeggios.html');
+const html = fs.readFileSync(htmlPath, 'utf8');
+const LS_KEY = ['sa', 'studio', 'settings', 'v1'].join('_');
+
+let passed = 0, failed = 0;
+const failures = [];
+function check(name, cond, detail) {
+  if (cond) { passed++; }
+  else { failed++; failures.push(name + (detail ? '  [' + detail + ']' : '')); }
+}
+
+/* ---------- audio stub: record onsets with frequency ---------- */
+function makeAudioStub(w) {
+  const events = [];
+  w.__events = events;
+  function param(v) {
+    return { value: v || 0, setValueAtTime() { return this; }, cancelScheduledValues() { return this; },
+      exponentialRampToValueAtTime() { return this; }, linearRampToValueAtTime() { return this; },
+      setTargetAtTime() { return this; } };
+  }
+  function node(extra) {
+    const n = Object.assign({ connect(d) { return d; }, disconnect() {},
+      start(when) { n._startAt = when; }, stop() {} }, extra || {});
+    return n;
+  }
+  class AudioContextStub {
+    constructor() { this.currentTime = 0; this.destination = node({}); this.sampleRate = 44100; this.state = 'running'; w.__ctx = this; }
+    resume() { return Promise.resolve(); }
+    createGain() { return node({ gain: param(1) }); }
+    createOscillator() {
+      const n = node({ type: 'sine', frequency: param(440), detune: param(0) });
+      const origStart = n.start;
+      n.start = function (when) { origStart.call(n, when); events.push({ time: when, freq: n.frequency.value, kind: 'osc' }); };
+      return n;
+    }
+    createBiquadFilter() { return node({ type: 'lowpass', frequency: param(350), Q: param(1), gain: param(0), detune: param(0) }); }
+    createWaveShaper() { return node({ curve: null }); }
+    createBufferSource() {
+      const n = node({ buffer: null, playbackRate: param(1) });
+      const origStart = n.start;
+      n.start = function (when) { origStart.call(n, when); events.push({ time: when, freq: 0, kind: 'buf' }); };
+      return n;
+    }
+    createBuffer(ch, len) { return { getChannelData: () => new Float32Array(len), length: len }; }
+    createDynamicsCompressor() { return node({}); }
+  }
+  w.AudioContext = AudioContextStub;
+  w.webkitAudioContext = AudioContextStub;
+}
+
+/* ---------- boot helper: fresh DOM per scenario, error-collecting ---------- */
+async function boot(saved, rawJson) {
+  const store = {};
+  if (rawJson !== undefined) store[LS_KEY] = rawJson;
+  else if (saved) store[LS_KEY] = JSON.stringify(saved);
+  const errors = [];
+  const vc = new VirtualConsole();
+  vc.on('jsdomError', e => errors.push('jsdomError: ' + ((e.detail && e.detail.message) || e.message)));
+  const dom = new JSDOM(html, {
+    runScripts: 'dangerously', resources: 'usable', pretendToBeVisual: true,
+    url: 'file://' + htmlPath, virtualConsole: vc,
+    beforeParse(w) {
+      makeAudioStub(w);
+      Object.defineProperty(w, 'localStorage', { value: {
+        getItem: k => (k in store ? store[k] : null),
+        setItem: (k, v) => { store[k] = String(v); },
+        removeItem: k => { delete store[k]; } }, configurable: true });
+      w.onerror = function (msg) { errors.push('onerror: ' + msg); };
+      w.addEventListener('error', e => errors.push('error: ' + (e.message || e)));
+      w.addEventListener('unhandledrejection', e => errors.push('rejection: ' + (e.reason && e.reason.message || e.reason)));
+    }
+  });
+  const w = dom.window, d = w.document;
+  /* wait for app ready */
+  const t0 = Date.now();
+  while (Date.now() - t0 < 6000) {
+    if (w.SA && w.SA.App && w.SA.App.getState && d.getElementById('playBtn')) break;
+    await new Promise(r => setTimeout(r, 20));
+  }
+  return { w, d, errors, store };
+}
+
+function pump(w, seconds) {
+  return new Promise(resolve => {
+    let el = 0;
+    const iv = setInterval(() => {
+      if (w.__ctx) w.__ctx.currentTime += 0.005;
+      el += 0.005;
+      if (el >= seconds) { clearInterval(iv); resolve(); }
+    }, 1);
+  });
+}
+const wait = ms => new Promise(r => setTimeout(r, ms));
+
+function setSel(w, d, id, v) {
+  const s = d.getElementById(id);
+  if (!s) return false;
+  s.value = v;
+  s.dispatchEvent(new w.Event('change', { bubbles: true }));
+  return true;
+}
+function setCb(w, d, id, v) {
+  const c = d.getElementById(id);
+  if (!c) return false;
+  c.checked = v;
+  c.dispatchEvent(new w.Event('change', { bubbles: true }));
+  return true;
+}
+function setBpmVal(w, d, v) {
+  const inp = d.getElementById('bpmInput');
+  inp.value = String(v);
+  inp.dispatchEvent(new w.Event('change', { bubbles: true }));
+}
+
+/* ---------- state-sanity oracle ---------- */
+function validCustom(v) {
+  if (v === null) return true;
+  if (!Array.isArray(v)) return false;
+  return v.every(p => p && typeof p === 'object'
+    && Number.isInteger(p.string) && p.string >= 0 && p.string <= 5
+    && Number.isInteger(p.fret) && p.fret >= 0 && p.fret <= 24
+    && Number.isInteger(p.midi) && p.midi >= 0 && p.midi <= 127);
+}
+function saneState(w) {
+  const errs = [];
+  let st;
+  try { st = w.SA.App.getState(); } catch (e) { return ['getState threw: ' + e.message]; }
+  const T = w.SA.Theory, A = w.SA.Audio, B = w.SA.Bass;
+  const oneOf = (arr, v) => arr.indexOf(v) >= 0;
+  if (!T.KEY_BY_ID[st.key]) errs.push('key=' + JSON.stringify(st.key));
+  if (!T.TUNINGS[st.tuning]) errs.push('tuning=' + JSON.stringify(st.tuning));
+  if (!T.SCALE_BY_ID[st.scaleId]) errs.push('scaleId=' + JSON.stringify(st.scaleId));
+  if (!T.ARP_BY_ID[st.arpId]) errs.push('arpId=' + JSON.stringify(st.arpId));
+  if (!oneOf(['scales', 'arpeggios', 'cycle'], st.tab)) errs.push('tab=' + JSON.stringify(st.tab));
+  if (!oneOf(['auto', 'sharp', 'flat'], st.spelling)) errs.push('spelling=' + JSON.stringify(st.spelling));
+  if (!oneOf(['up', 'down', 'updown', 'three', 'four', 'random', 'shape'], st.pattern)) errs.push('pattern=' + JSON.stringify(st.pattern));
+  if (!oneOf(['auto', 'off', 'manual'], st.shapeMode)) errs.push('shapeMode=' + JSON.stringify(st.shapeMode));
+  if (!oneOf(['notes', 'intervals'], st.labelMode)) errs.push('labelMode=' + JSON.stringify(st.labelMode));
+  if (!oneOf([1, 2, 3, 4], st.subdivision)) errs.push('subdivision=' + JSON.stringify(st.subdivision));
+  if (!(typeof st.bpm === 'number' && st.bpm >= 40 && st.bpm <= 240)) errs.push('bpm=' + JSON.stringify(st.bpm));
+  if (!(typeof st.swingRatio === 'number' && st.swingRatio > 0.5 && st.swingRatio < 0.8)) errs.push('swingRatio=' + JSON.stringify(st.swingRatio));
+  if (!(Number.isInteger(st.minFret) && st.minFret >= 0 && st.minFret <= 21)) errs.push('minFret=' + JSON.stringify(st.minFret));
+  if (!(Number.isInteger(st.maxFret) && st.maxFret >= 1 && st.maxFret <= 22)) errs.push('maxFret=' + JSON.stringify(st.maxFret));
+  if (!(st.minFret < st.maxFret)) errs.push('fret range inverted: ' + st.minFret + '-' + st.maxFret);
+  if (!oneOf(['all', 'backbeat'], st.metroFeel)) errs.push('metroFeel=' + JSON.stringify(st.metroFeel));
+  if (!A.METRO_TONES[st.metroTone]) errs.push('metroTone=' + JSON.stringify(st.metroTone));
+  if (!A.GUITAR_TONES[st.guitarTone]) errs.push('guitarTone=' + JSON.stringify(st.guitarTone));
+  if (!A.BASS_TONES[st.bassTone]) errs.push('bassTone=' + JSON.stringify(st.bassTone));
+  if (!B.PATTERNS[st.bassPattern]) errs.push('bassPattern=' + JSON.stringify(st.bassPattern));
+  if (!A.DRONE_TONES[st.droneTone]) errs.push('droneTone=' + JSON.stringify(st.droneTone));
+  if (!oneOf(['root', 'power', 'pad'], st.droneVoicing)) errs.push('droneVoicing=' + JSON.stringify(st.droneVoicing));
+  if (!oneOf(['major', 'minor', 'harmonicMinor'], st.cycleHarmony)) errs.push('cycleHarmony=' + JSON.stringify(st.cycleHarmony));
+  if (!oneOf(['7ths', 'triads'], st.cycleDepth)) errs.push('cycleDepth=' + JSON.stringify(st.cycleDepth));
+  if (!oneOf(['asc', 'desc', 'circle', 'random'], st.cycleOrder)) errs.push('cycleOrder=' + JSON.stringify(st.cycleOrder));
+  if (!oneOf([1, 2, 4], st.cycleBars)) errs.push('cycleBars=' + JSON.stringify(st.cycleBars));
+  if (!validCustom(st.customPatternScales)) errs.push('customPatternScales=' + JSON.stringify(st.customPatternScales));
+  if (!validCustom(st.customPatternArps)) errs.push('customPatternArps=' + JSON.stringify(st.customPatternArps));
+  ['countIn', 'metroOn', 'swing', 'bassOn', 'droneOn', 'belowRoot', 'patternEdit', 'hideOutside', 'speedOn', 'showBassBoard'].forEach(k => {
+    if (typeof st[k] !== 'boolean') errs.push(k + ' not boolean: ' + JSON.stringify(st[k]));
+  });
+  if (st.polluted !== undefined) errs.push('PROTOTYPE POLLUTION: state.polluted=' + st.polluted);
+  return errs;
+}
+
+/* ============================================================================
+ * PART A — corrupted / legacy saved settings
+ * ========================================================================== */
+async function partA() {
+  console.log('\n=== (A) Corrupted / legacy saved settings ===');
+  const scenarios = [
+    ['bpm 0', { bpm: 0 }],
+    ['bpm 9999', { bpm: 9999 }],
+    ['bpm string', { bpm: 'fast' }],
+    ['bpm null', { bpm: null }],
+    ['subdivision 0', { subdivision: 0 }],
+    ['subdivision 7', { subdivision: 7 }],
+    ['subdivision 2.5', { subdivision: 2.5 }],
+    ['key bogus', { key: 'XYZ' }],
+    ['tuning bogus', { tuning: 'nope' }],
+    ['scaleId bogus', { scaleId: 'nope' }],
+    ['arpId bogus', { arpId: 'nope' }],
+    ['tab bogus', { tab: 'bogus' }],
+    ['spelling bogus', { spelling: 'nope' }],
+    ['pattern bogus', { pattern: 'nope' }],
+    ['shapeMode bogus', { shapeMode: 'nope' }],
+    ['labelMode bogus', { labelMode: 'nope' }],
+    ['metroFeel bogus', { metroFeel: 'nope' }],
+    ['metroTone bogus', { metroTone: 'nope' }],
+    ['guitarTone bogus', { guitarTone: 'nope' }],
+    ['bassTone bogus', { bassTone: 'nope' }],
+    ['bassPattern bogus + bass on', { bassPattern: 'nope', bassOn: true }],
+    ['droneTone bogus + drone on', { droneTone: 'nope', droneOn: true }],
+    ['droneVoicing bogus + drone on', { droneVoicing: 'nope', droneOn: true }],
+    ['cycleBars 0 (cycle tab)', { cycleBars: 0, tab: 'cycle' }, 'cycle'],
+    ['cycleBars -2 (cycle tab)', { cycleBars: -2, tab: 'cycle' }, 'cycle'],
+    ['cycleOrder bogus (cycle tab)', { cycleOrder: 'nope', tab: 'cycle' }, 'cycle'],
+    ['cycleHarmony bogus (cycle tab)', { cycleHarmony: 'nope', tab: 'cycle' }, 'cycle'],
+    ['cycleDepth bogus (cycle tab)', { cycleDepth: 'nope', tab: 'cycle' }, 'cycle'],
+    ['customPatternScales string', { customPatternScales: 'garbage' }],
+    ['customPatternScales bad entries', { customPatternScales: [{ string: 99, fret: -5, midi: 'x' }] }],
+    ['frets inverted', { minFret: 20, maxFret: 3 }],
+    ['minFret negative', { minFret: -5 }],
+    ['maxFret 99', { maxFret: 99 }],
+    ['swingRatio 5', { swingRatio: 5 }],
+    ['swingRatio -1', { swingRatio: -1 }],
+    ['shapeSel null + manual', { shapeMode: 'manual', shapeSel: null }],
+    ['booleans wrong type', { countIn: 'yes', metroOn: 'no', swing: 1 }],
+    ['clean cycle boot', { tab: 'cycle' }, 'cycle'],
+    ['invalid JSON', undefined, undefined, '{not json at all'],
+    ['prototype pollution', undefined, undefined, '{"__proto__": {"polluted": true}}'],
+  ];
+  for (const [name, saved, tab, raw] of scenarios) {
+    const { w, d, errors } = await boot(saved, raw);
+    let sane = [];
+    try { sane = saneState(w); } catch (e) { sane = ['saneState threw: ' + e.message]; }
+    check('A[' + name + ']: state sane after load', sane.length === 0, sane.slice(0, 3).join('; '));
+    check('A[' + name + ']: no boot errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    if (tab === 'cycle' && w.SA && w.SA.App) {
+      const strip = d.getElementById('progressionStrip');
+      check('A[' + name + ']: cycle banner rendered', !!(strip && strip.children.length > 0));
+    }
+    /* playback must survive */
+    try {
+      const pb = d.getElementById('playBtn');
+      if (pb) { pb.click(); await pump(w, 0.3); pb.click(); }
+    } catch (e) { errors.push('play threw: ' + e.message); }
+    check('A[' + name + ']: no errors during playback', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+}
+
+/* ============================================================================
+ * PART B — speed trainer end-to-end
+ * ========================================================================== */
+async function partB() {
+  console.log('\n=== (B) Speed trainer ===');
+  const { w, d, errors } = await boot(null);
+  const st = () => w.SA.App.getState();
+  const tr = () => w.SA.Audio.transport;
+  /* Loop length depends on the sequence (bars are whole 4-beat bars), so pump
+   * exactly one current loop plus a margin — never a hardcoded duration. */
+  const pumpLoop = async () => {
+    const t = tr();
+    await pump(w, t.loopBeats * 60 / t.bpm + 0.25);
+  };
+  const hint = () => d.getElementById('speedHint');
+
+  setCb(w, d, 'speedCb', true);
+  setSel(w, d, 'speedStepSel', '5');
+  setSel(w, d, 'speedEverySel', '1');
+  check('B: speed controls wired', st().speedOn === true && st().speedStep === 5 && st().speedEvery === 1);
+  check('B: hint hidden below ceiling', hint().classList.contains('hidden'), hint().textContent);
+
+  d.getElementById('playBtn').click();
+  await pumpLoop();               /* onLoop(1) */
+  check('B: ramp after 1 loop (100->105)', st().bpm === 105, 'bpm=' + st().bpm);
+  await pumpLoop();               /* onLoop(2) */
+  check('B: ramp after 2 loops (105->110)', st().bpm === 110, 'bpm=' + st().bpm);
+  check('B: bpm input reflects ramp', d.getElementById('bpmInput').value === '110', d.getElementById('bpmInput').value);
+
+  setBpmVal(w, d, 238);
+  check('B: near-ceiling hint visible', !hint().classList.contains('hidden') &&
+    hint().textContent.indexOf('240 ceiling') >= 0, hint().textContent);
+  await pumpLoop();               /* ramp: 238+5 -> clamps to 240 */
+  check('B: clamped at 240 (1)', st().bpm === 240, 'bpm=' + st().bpm);
+  check('B: ceiling hint shown at 240', !hint().classList.contains('hidden') &&
+    hint().textContent.indexOf('max tempo') >= 0 && hint().classList.contains('warn'), hint().textContent);
+  await pumpLoop();               /* ramp attempted, stays clamped */
+  check('B: stays clamped (no overflow)', st().bpm === 240, 'bpm=' + st().bpm);
+  check('B: transport bpm matches', tr().bpm === 240, 'transport=' + tr().bpm);
+
+  /* off-toggle: stop, disable, restart — no ramping, hint hidden */
+  d.getElementById('playBtn').click();
+  setCb(w, d, 'speedCb', false);
+  check('B: hint hidden when off', hint().classList.contains('hidden'), hint().textContent);
+  d.getElementById('playBtn').click();
+  await pumpLoop();
+  check('B: no ramp while speedOn=false', st().bpm === 240, 'bpm=' + st().bpm);
+
+  /* speedEvery=2 phase */
+  d.getElementById('playBtn').click();
+  setCb(w, d, 'speedCb', true);
+  setSel(w, d, 'speedEverySel', '2');
+  setBpmVal(w, d, 100);
+  d.getElementById('playBtn').click();   /* fresh start: _loopIndex resets to 0 */
+  await pumpLoop();               /* idx=1: 1%2 -> no ramp */
+  check('B: every=2 no ramp at idx 1', st().bpm === 100, 'bpm=' + st().bpm);
+  await pumpLoop();               /* idx=2: ramp */
+  check('B: every=2 ramp at idx 2 (100->105)', st().bpm === 105, 'bpm=' + st().bpm);
+  await pumpLoop();               /* idx=3: no */
+  check('B: every=2 no ramp at idx 3', st().bpm === 105, 'bpm=' + st().bpm);
+  await pumpLoop();               /* idx=4: ramp */
+  check('B: every=2 ramp at idx 4 (105->110)', st().bpm === 110, 'bpm=' + st().bpm);
+
+  d.getElementById('playBtn').click();
+  check('B: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+  w.close();
+}
+
+/* ============================================================================
+ * PART C — cycle tab while playing
+ * ========================================================================== */
+async function partC() {
+  console.log('\n=== (C) Cycle tab live ===');
+  const { w, d, errors } = await boot(null);
+  const st = () => w.SA.App.getState();
+  const tr = () => w.SA.Audio.transport;
+
+  d.querySelector('[data-tab="cycle"]').click();
+  await wait(60);
+  check('C: on cycle tab', st().tab === 'cycle');
+
+  d.getElementById('playBtn').click();
+  await pump(w, 0.4);
+  check('C: loopBeats = 28 (7 chords x 1 bar)', tr().loopBeats === 28, 'loopBeats=' + tr().loopBeats);
+  let evs = tr().getEvents(0);
+  check('C: cycle events exist, all guitar', evs.length > 0 && evs.every(e => e.chan === 'guitar'), 'n=' + evs.length);
+  check('C: event steps within loop', evs.every(e => e.step >= 0 && e.step < 56), 'max=' + Math.max(...evs.map(e => e.step)));
+
+  setSel(w, d, 'cycleBarsSel', '2');
+  await pump(w, 0.1);
+  check('C: cycleBars=2 -> loopBeats 56', tr().loopBeats === 56, 'loopBeats=' + tr().loopBeats);
+  check('C: re-anchored beat-aligned', tr()._stepIndex % tr().subdivision === 0, '_stepIndex=' + tr()._stepIndex);
+
+  setSel(w, d, 'cycleOrderSel', 'random');
+  await pump(w, 0.1);
+  evs = tr().getEvents(0);
+  check('C: random order still produces events', evs.length > 0 && evs.every(e => e.chan === 'guitar'), 'n=' + evs.length);
+  check('C: no errors after random order', errors.length === 0, errors.slice(0, 2).join(' | '));
+
+  setSel(w, d, 'cycleHarmonySel', 'minor');
+  await pump(w, 0.1);
+  check('C: harmony change ok', errors.length === 0, errors.slice(0, 2).join(' | '));
+  setSel(w, d, 'cycleDepthSel', 'triads');
+  await pump(w, 0.1);
+  check('C: depth change ok', errors.length === 0, errors.slice(0, 2).join(' | '));
+
+  const keySel = d.getElementById('keySel');
+  const gKey = keySel.options[1] ? keySel.options[1].value : 'G';
+  setSel(w, d, 'keySel', gKey);
+  await pump(w, 0.1);
+  const strip = d.getElementById('progressionStrip');
+  check('C: banner re-rendered on key change', !!(strip && strip.children.length === 7), strip ? strip.children.length : 'none');
+  check('C: no errors after key change', errors.length === 0, errors.slice(0, 2).join(' | '));
+
+  setCb(w, d, 'bassCb', true);
+  await pump(w, 0.1);
+  evs = tr().getEvents(0);
+  check('C: bass events on cycle tab', evs.some(e => e.chan === 'bass'), 'n=' + evs.filter(e => e.chan === 'bass').length);
+
+  setSel(w, d, 'cycleBarsSel', '4');
+  await pump(w, 0.1);
+  check('C: cycleBars=4 -> loopBeats 112', tr().loopBeats === 112, 'loopBeats=' + tr().loopBeats);
+
+  setSel(w, d, 'metroFeelSel', 'backbeat');
+  check('C: metroFeel syncs to transport live', tr().metroFeel === 'backbeat', tr().metroFeel);
+
+  d.getElementById('playBtn').click();
+  check('C: no errors overall', errors.length === 0, errors.slice(0, 3).join(' | '));
+  w.close();
+}
+
+/* ============================================================================
+ * PART D — count-in
+ * ========================================================================== */
+async function partD() {
+  console.log('\n=== (D) Count-in ===');
+  const { w, d, errors } = await boot(null);
+  const st = () => w.SA.App.getState();
+  const tr = () => w.SA.Audio.transport;
+  const beat = () => 60 / tr().bpm;
+
+  /* metro OFF so the only onsets are guitar: count bar must be SILENT */
+  setCb(w, d, 'metroCb', false);
+  setCb(w, d, 'countCb', true);
+  check('D: countIn state set', st().countIn === true);
+
+  w.SA.Audio.ensureContext();
+  const t0 = w.__ctx.currentTime;
+  d.getElementById('playBtn').click();
+  check('D: countIn wired to transport at start', tr().countIn === true, 'transport.countIn=' + tr().countIn);
+  await pump(w, 2.3);           /* count bar = 4 beats = 2.4s — nothing yet */
+  check('D: count bar silent (metro off)', w.__events.length === 0, 'events=' + w.__events.length);
+  await pump(w, 0.6);           /* now past 2.4s: music must have started */
+  check('D: music starts after count bar', w.__events.length > 0, 'events=' + w.__events.length);
+  if (w.__events.length) {
+    const first = w.__events[0].time;
+    const expect = t0 + 0.06 + 4 * beat();   /* start() offsets by 0.06 */
+    check('D: first onset exactly one bar late', Math.abs(first - expect) < 0.35,
+      'first=' + first.toFixed(3) + ' expected≈' + expect.toFixed(3));
+  }
+
+  /* subdivision change mid-count-in: music must still start one bar after play */
+  d.getElementById('playBtn').click();
+  setCb(w, d, 'countCb', false);
+  setCb(w, d, 'countCb', true);
+  const t1 = w.__ctx.currentTime;
+  d.getElementById('playBtn').click();
+  await pump(w, 1.0);           /* mid count bar */
+  setSel(w, d, 'subSel', '4');
+  await pump(w, 1.8);           /* past 2.4s mark */
+  const gEvs = w.__events.filter(e => e.time >= t1);
+  check('D: sub change mid-count-in: music started', gEvs.length > 0, 'n=' + gEvs.length);
+  if (gEvs.length) {
+    const first = gEvs[0].time;
+    const expect = t1 + 0.06 + 4 * (60 / tr().bpm);
+    check('D: sub change mid-count-in: still one bar late', Math.abs(first - expect) < 0.35,
+      'first=' + first.toFixed(3) + ' expected≈' + expect.toFixed(3));
+  }
+
+  /* count-in OFF: music starts immediately */
+  d.getElementById('playBtn').click();
+  setCb(w, d, 'countCb', false);
+  const t2 = w.__ctx.currentTime;
+  d.getElementById('playBtn').click();
+  await pump(w, 0.3);
+  const noCi = w.__events.filter(e => e.time >= t2);
+  check('D: count-in off -> immediate start', noCi.length > 0 && (noCi[0].time - t2) < 0.15,
+    noCi.length ? 'offset=' + (noCi[0].time - t2).toFixed(3) : 'no events');
+
+  d.getElementById('playBtn').click();
+  check('D: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+  w.close();
+}
+
+/* ============================================================================
+ * PART E — arpeggios tab combinations
+ * ========================================================================== */
+async function partE() {
+  console.log('\n=== (E) Arpeggios tab ===');
+  const { w, d, errors } = await boot(null);
+  const st = () => w.SA.App.getState();
+  const tr = () => w.SA.Audio.transport;
+
+  d.querySelector('[data-tab="arpeggios"]').click();
+  await wait(60);
+  check('E: on arpeggios tab', st().tab === 'arpeggios');
+
+  /* getEvents is only attached to the transport by startPlayback — start first */
+  d.getElementById('playBtn').click();
+  await pump(w, 0.2);
+
+  let evs = tr().getEvents(0).filter(e => e.chan === 'guitar');
+  const baseEvs = JSON.stringify(evs.map(e => [e.step, e.midi]));
+  check('E: arp events exist', evs.length > 0, 'n=' + evs.length);
+
+  /* belowRoot is a SCALES feature — must not alter arpeggio output */
+  setCb(w, d, 'belowRootCb', true);
+  await wait(60);
+  const arpEvs = tr().getEvents(0).filter(e => e.chan === 'guitar');
+  const arpJson = JSON.stringify(arpEvs.map(e => [e.step, e.midi]));
+  check('E: belowRoot does not change arpeggio loop', arpJson === baseEvs,
+    'base=' + baseEvs.length + ' arp=' + arpJson.length);
+  setCb(w, d, 'belowRootCb', false);
+  await wait(60);
+
+  /* custom pattern on the arps tab (separate from scales) */
+  d.getElementById('customBtn').click();
+  /* .fb-hit nodes are SVG — they need dispatchEvent, not .click() */
+  const clickHit = (s, f) => {
+    const h = d.querySelector('#guitarBoard .fb-hit[data-string="' + s + '"][data-fret="' + f + '"]');
+    if (h) h.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+    return !!h;
+  };
+  check('E: custom edit mode on arps', st().patternEdit === true);
+  check('E: hit targets exist', clickHit(0, 3) && clickHit(1, 2) && clickHit(2, 0));
+  d.getElementById('customBtn').click();  /* Done */
+  check('E: arps custom pattern set', st().customPatternArps && st().customPatternArps.length === 3,
+    JSON.stringify(st().customPatternArps));
+  check('E: scales pattern untouched', st().customPatternScales === null, JSON.stringify(st().customPatternScales));
+  const cpEvs = tr().getEvents(0).filter(e => e.chan === 'guitar');
+  const pickedMidis = (st().customPatternArps || []).map(p => p.midi);
+  check('E: loop plays exactly the picked notes',
+    cpEvs.length === pickedMidis.length && cpEvs.every(e => pickedMidis.indexOf(e.midi) >= 0),
+    'evs=' + cpEvs.map(e => e.midi).join(',') + ' picked=' + pickedMidis.join(','));
+
+  /* clear -> falls back to shapes */
+  d.getElementById('customClearBtn').click();
+  await wait(60);
+  check('E: clear removes arps pattern', st().customPatternArps === null);
+  const fbEvs = tr().getEvents(0).filter(e => e.chan === 'guitar');
+  check('E: fallback to shapes after clear', fbEvs.length > 0 && fbEvs.length !== 3, 'n=' + fbEvs.length);
+
+  /* pattern='shape' with shapeMode='off' must not crash or stall */
+  setSel(w, d, 'patternSel', 'shape');
+  setSel(w, d, 'patternSel2', 'shape');
+  setSel(w, d, 'shapeSel', 'off');
+  await wait(60);
+  check('E: shapeMode off applied', st().shapeMode === 'off', st().shapeMode);
+  const offEvs = tr().getEvents(0);
+  check('E: shape+off still produces events (fallback)', offEvs.length > 0, 'n=' + offEvs.length);
+  await pump(w, 0.3);
+  check('E: playback survives shape+off', errors.length === 0 && tr().running, errors.slice(0, 2).join(' | '));
+  d.getElementById('playBtn').click();
+
+  w.close();
+}
+
+/* ============================================================================
+ * PART F — metronome feel (backbeat accents)
+ * ========================================================================== */
+async function partF() {
+  console.log('\n=== (F) Metronome feel ===');
+  const { w, d, errors } = await boot(null);
+  const tr = () => w.SA.Audio.transport;
+
+  setSel(w, d, 'metroToneSel', 'click');     /* accent = 2200 Hz, normal = 1600 Hz */
+  setCb(w, d, 'metroCb', true);
+  setCb(w, d, 'countCb', false);
+
+  /* 'all': accent on beat 1 only */
+  setSel(w, d, 'metroFeelSel', 'all');
+  w.SA.Audio.ensureContext();
+  let t0 = w.__ctx.currentTime;
+  d.getElementById('playBtn').click();
+  await pump(w, 2.6);                        /* one full 4-beat bar */
+  let clicks = w.__events.filter(e => e.freq >= 1500 && e.time >= t0 + 0.05 && e.time < t0 + 2.4)
+    .sort((a, b) => a.time - b.time).map(e => Math.round(e.freq));
+  d.getElementById('playBtn').click();
+  check('F: feel=all -> 4 clicks in bar', clicks.length === 4, 'clicks=' + clicks.join(','));
+  check('F: feel=all accent pattern [2200,1600,1600,1600]',
+    clicks.join(',') === '2200,1600,1600,1600', clicks.join(','));
+
+  /* 'backbeat': accents on beats 2 & 4 */
+  setSel(w, d, 'metroFeelSel', 'backbeat');
+  t0 = w.__ctx.currentTime;
+  d.getElementById('playBtn').click();
+  await pump(w, 2.6);
+  clicks = w.__events.filter(e => e.freq >= 1500 && e.time >= t0 + 0.05 && e.time < t0 + 2.4)
+    .sort((a, b) => a.time - b.time).map(e => Math.round(e.freq));
+  d.getElementById('playBtn').click();
+  check('F: feel=backbeat -> 4 clicks in bar', clicks.length === 4, 'clicks=' + clicks.join(','));
+  check('F: feel=backbeat accent pattern [1600,2200,1600,2200]',
+    clicks.join(',') === '1600,2200,1600,2200', clicks.join(','));
+
+  check('F: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+  w.close();
+}
+
+/* ============================================================================
+ * PART G — tab-switch stress with drone + bass running
+ * ========================================================================== */
+async function partG() {
+  console.log('\n=== (G) Tab-switch stress (drone + bass) ===');
+  const { w, d, errors } = await boot(null);
+  const st = () => w.SA.App.getState();
+  const tr = () => w.SA.Audio.transport;
+
+  setCb(w, d, 'droneCb', true);
+  setCb(w, d, 'bassCb', true);
+  setCb(w, d, 'metroCb', true);
+  d.getElementById('playBtn').click();
+  await pump(w, 0.4);
+  check('G: playing with drone+bass', tr().running && w.__events.length > 0, 'events=' + w.__events.length);
+  /* The scales-tab loop length depends on the shape window (whole bars), so
+   * capture it as the baseline instead of assuming 4 beats. */
+  const baseLb = tr().loopBeats;
+
+  const tabs = ['arpeggios', 'cycle', 'scales', 'arpeggios', 'cycle'];
+  for (const t of tabs) {
+    d.querySelector('[data-tab="' + t + '"]').click();
+    await pump(w, 0.3);
+  }
+  check('G: loopBeats correct after switching (cycle last)', tr().loopBeats === 28, 'loopBeats=' + tr().loopBeats);
+  check('G: drone state survives tab switches', st().droneOn === true);
+  check('G: bass events present on cycle', tr().getEvents(0).some(e => e.chan === 'bass'));
+
+  /* back to scales; rephrase must snap to the scales grid */
+  d.querySelector('[data-tab="scales"]').click();
+  await pump(w, 0.2);
+  check('G: back on scales grid', tr().loopBeats === baseLb, 'loopBeats=' + tr().loopBeats + ' expected=' + baseLb);
+  check('G: beat-aligned after tab-switch rephase', tr()._stepIndex % tr().subdivision === 0,
+    '_stepIndex=' + tr()._stepIndex);
+  check('G: no errors across tab stress', errors.length === 0, errors.slice(0, 3).join(' | '));
+
+  d.getElementById('playBtn').click();
+  w.close();
+}
+
+/* ============================================================================ */
+(async function main() {
+  console.log('Exploration suite — untested functionalities & corrupted settings');
+  const only = (process.env.ONLY || '').toUpperCase();
+  const run = name => !only || only === name;
+  if (run('A')) await partA();
+  if (run('B')) await partB();
+  if (run('C')) await partC();
+  if (run('D')) await partD();
+  if (run('E')) await partE();
+  if (run('F')) await partF();
+  if (run('G')) await partG();
+  console.log('\n' + passed + ' passed, ' + failed + ' failed');
+  if (failed) {
+    console.log('\nFAILURES:');
+    failures.forEach(f => console.log('  - ' + f));
+    console.log('\nEXPLORATION SUITE FAILED');
+    process.exit(1);
+  }
+  console.log('\nEXPLORATION SUITE PASSED');
+  process.exit(0);
+})().catch(e => { console.error('SUITE ERROR:', e); process.exit(1); });

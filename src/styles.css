@@ -140,6 +140,8 @@ input[type="range"]::-moz-range-thumb {
 .check input { accent-color: var(--accent); width: 16px; height: 16px; cursor: pointer; }
 
 .hidden { display: none !important; }
+.speed-hint { display: block; width: 100%; margin-top: 6px; font-size: 11px; line-height: 1.4; color: #8b93a7; }
+.speed-hint.warn { color: #ffb454; }
 
 /* ---------- mixer ---------- */
 
