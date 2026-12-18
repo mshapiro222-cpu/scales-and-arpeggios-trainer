@@ -718,6 +718,7 @@ window.SA = window.SA || {};
    * "neighborhood" lessons) actually use for that region, relative to the
    * root fret R on the region's root string:
    *
+   *   C shape — root on B,     window [R-1, R+3]
    *   G shape — root on low E, window [R-4, R]   (root at the top fret)
    *   E shape — root on low E, window [R-1, R+2] (root near the bottom)
    *   A shape — root on A,     window [R-1, R+2]
@@ -736,6 +737,7 @@ window.SA = window.SA || {};
    * Returns the same shape-object shape as `scaleShapes` (plus the region's
    * CAGED name in `name`/`shortName`). */
   var CAGED_ARP_REGIONS = [
+    { name: 'C shape', string: 4, lo: -1, hi: 3 },   /* root on B                  */
     { name: 'G shape', string: 0, lo: -4, hi: 0 },   /* root on low E, root at top */
     { name: 'E shape', string: 0, lo: -1, hi: 2 },   /* root on low E, root low   */
     { name: 'A shape', string: 1, lo: -1, hi: 2 },   /* root on A                  */

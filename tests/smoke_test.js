@@ -189,7 +189,7 @@ check('all 12 keys produce exactly 5 CAGED boxes', allKeysOk, allKeysReason);
  *   = midi 47 48 52 55 59 60 64 67 71 72  (7 R 3 5 7 R 3 5 7 R)
  * Hardcoded from the published fretboard, independent of the app's tables. */
 const arpShapes = T.arpeggioShapes('standard', 0, [0, 4, 7, 11]);
-check('Cmaj7 produces 4 CAGED arpeggio shapes', arpShapes.length === 4, arpShapes.length);
+check('Cmaj7 produces 5 CAGED arpeggio shapes', arpShapes.length === 5, arpShapes.length);
 const arpG = arpShapes.find(s => /G shape/.test(s.shortName));
 check('Cmaj7 has a G shape', !!arpG);
 if (arpG) {
@@ -214,16 +214,16 @@ if (arpG) {
   check('Cmaj7 G shape no duplicate pitches', !dup);
 }
 
-/* every key produces 4 complete arpeggio shapes for every arpeggio type */
+/* every key produces 5 complete arpeggio shapes for every arpeggio type */
 let arpAllOk = true, arpAllReason = '';
 for (const a of T.ARPEGGIOS) {
   for (let pc = 0; pc < 12; pc++) {
     const n = T.arpeggioShapes('standard', pc, a.semis).length;
-    if (n !== 4) { arpAllOk = false; arpAllReason = a.id + ' key pc' + pc + ' has ' + n; break; }
+    if (n !== 5) { arpAllOk = false; arpAllReason = a.id + ' key pc' + pc + ' has ' + n; break; }
   }
   if (!arpAllOk) break;
 }
-check('all 24 arpeggios x 12 keys produce exactly 4 CAGED shapes', arpAllOk, arpAllReason);
+check('all 24 arpeggios x 12 keys produce exactly 5 CAGED shapes', arpAllOk, arpAllReason);
 
 console.log(fails === 0 ? '\nALL TESTS PASSED' : `\n${fails} TEST(S) FAILED`);
 process.exit(fails === 0 ? 0 : 1);

@@ -145,7 +145,7 @@ window.SA = window.SA || {};
   /* Compute the active CAGED shape list for the current theory.
    * Scales use the five CAGED boxes for the key (one per root-string
    * E/A/D/G/B, root at or below fret 13, fixed 5-fret width). Arpeggios use
-   * the four TrueFire-verified CAGED regions (G/E/A/D shapes) whose windows
+   * the five TrueFire-verified CAGED regions (C/G/E/A/D shapes) whose windows
    * actually fit a chord, so every arpeggio shape is complete and natural.
    * `positions` is ordered ready for the "play up to the high e and come
    * back" drill. */
