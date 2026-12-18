@@ -1413,6 +1413,74 @@ async function partR() {
   w.close();
 }
 
+/* -------------------------------------------------------------------------- */
+/* S — hideOutside rendering effect                                            */
+/* render_audio_consistency only pins hideOutside=false; the hide-outside-the- */
+/* window rendering was never verified. Board semantics (fretboard.js):        */
+/* non-scale-tone notes are ALWAYS hidden; out-of-window scale tones get 'dim' */
+/* (visible) when hideOutside=false and display='none' when true. Oracle is    */
+/* differential: with it on, only in-window notes are visible, everything       */
+/* visible was also visible with it off, the removed set is exactly the        */
+/* out-of-window dimmed tones, and toggling back restores the snapshot.        */
+/* -------------------------------------------------------------------------- */
+async function partS() {
+  console.log('\n=== (S) hideOutside rendering ===');
+  const { w, d, errors } = await boot(null);
+  const st = () => w.SA.App.getState();
+
+  const preset = txt => Array.prototype.find.call(
+    d.querySelectorAll('#clampControls .preset-row button'), b => b.textContent === txt);
+  preset('Pos 1').click();
+  await wait(40);
+  check('S: window 5-8 applied', st().minFret === 5 && st().maxFret === 8);
+
+  const snap = () => Array.prototype.map.call(
+    d.querySelectorAll('#guitarBoard .fb-note'), g => ({
+      s: +g.getAttribute('data-string'),
+      fret: +g.getAttribute('data-fret'),
+      shown: g.getAttribute('display') !== 'none',
+      dim: g.classList.contains('dim')
+    }));
+  const inWin = n => n.fret >= 5 && n.fret <= 8;
+  const key = n => n.s + ':' + n.fret;
+
+  const off = snap();
+  const shownOff = off.filter(n => n.shown);
+  check('S: board renders notes', off.length > 0, 'n=' + off.length);
+  check('S: hideOutside off shows out-of-window scale tones (dimmed)',
+    shownOff.some(n => !inWin(n) && n.dim),
+    'shown=' + shownOff.length +
+    ' dimShown=' + shownOff.filter(n => !inWin(n) && n.dim).length);
+
+  const hideCb = d.querySelector('#clampControls label.check input');
+  hideCb.checked = true;
+  hideCb.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await wait(40);
+  const on = snap();
+  const shownOn = on.filter(n => n.shown);
+  check('S: hideOutside on hides every out-of-window note',
+    shownOn.every(inWin), 'leaked=' + shownOn.filter(n => !inWin(n)).length);
+  check('S: something stays visible with hideOutside on',
+    shownOn.length > 0, 'shown=' + shownOn.length);
+  const offKeys = shownOff.map(key);
+  check('S: nothing new appears when hiding',
+    shownOn.every(n => offKeys.indexOf(key(n)) >= 0));
+  const removed = shownOff.filter(n => shownOn.map(key).indexOf(key(n)) < 0);
+  check('S: removed set is exactly the out-of-window tones',
+    removed.length > 0 && removed.every(n => !inWin(n) && n.dim),
+    'removed=' + removed.length);
+
+  hideCb.checked = false;
+  hideCb.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await wait(40);
+  check('S: toggling back restores the exact snapshot',
+    JSON.stringify(snap()) === JSON.stringify(off));
+
+  check('S: no errors across hideOutside ops', errors.length === 0,
+    errors.slice(0, 2).join(' | '));
+  w.close();
+}
+
 /* ============================================================================ */
 (async function main() {
   console.log('Exploration suite — untested functionalities & corrupted settings');
@@ -1436,6 +1504,7 @@ async function partR() {
   if (run('P')) await partP();
   if (run('Q')) await partQ();
   if (run('R')) await partR();
+  if (run('S')) await partS();
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) {
     console.log('\nFAILURES:');
