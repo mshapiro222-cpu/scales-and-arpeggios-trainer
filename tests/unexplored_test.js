@@ -38,6 +38,12 @@
  *         cell. Tuning switch shows TUNINGS[id].stringLabels (bass always
  *         E A D G). Custom pattern (0,0) picked under E Standard sounds
  *         MIDI 38 (D2) after switching to Drop D, not the stale cached 40.
+ * Part W  v1.5.18 fixes: 'strings' drone spawns a symmetric -7c/+7c ensemble
+ *         pair (mean detune 0, both voices retuned by refreshDroneRoot);
+ *         stopPlayback() syncs state.droneOn / #droneCb / storage so Stop is
+ *         a clean all-stop; rim/hat metronome noise read offsets stay below
+ *         half the 1.0s buffer (deterministic via pinned Math.random);
+ *         droneFreqs() falls back to the root voicing for garbage input.
  *
  * Run via build.py or directly. Deterministic; exits non-zero on failure. */
 const fs = require('fs');
@@ -62,10 +68,13 @@ function makeAudioStub(w) {
   /* additive: record setTargetAtTime targets (drone retune + mixer gains);
      readers filter by value range — no existing check reads this */
   w.__freqTargets = [];
+  /* v1.5.18 additive: record every oscillator node (type/detune/frequency are
+     mutated by the app after creation) and every noise-buffer read offset */
+  w.__oscs = [];
   function param(v) {
     return { value: v || 0, setValueAtTime() { return this; }, cancelScheduledValues() { return this; },
       exponentialRampToValueAtTime() { return this; }, linearRampToValueAtTime() { return this; },
-      setTargetAtTime(t) { w.__freqTargets.push(t); return this; } };
+      setTargetAtTime(t) { this.lastTarget = t; w.__freqTargets.push(t); return this; } };
   }
   function node(extra) {
     const n = Object.assign({ connect(d) { return d; }, disconnect() {},
@@ -78,6 +87,7 @@ function makeAudioStub(w) {
     createGain() { return node({ gain: param(1) }); }
     createOscillator() {
       const n = node({ type: 'sine', frequency: param(440), detune: param(0) });
+      w.__oscs.push(n);
       const origStart = n.start;
       n.start = function (when) { origStart.call(n, when); events.push({ time: when, freq: n.frequency.value, kind: 'osc' }); };
       return n;
@@ -87,7 +97,7 @@ function makeAudioStub(w) {
     createBufferSource() {
       const n = node({ buffer: null, playbackRate: param(1) });
       const origStart = n.start;
-      n.start = function (when) { origStart.call(n, when); events.push({ time: when, freq: 0, kind: 'buf' }); };
+      n.start = function (when, offset) { origStart.call(n, when, offset); events.push({ time: when, freq: 0, kind: 'buf', offset: offset }); };
       return n;
     }
     createBuffer(ch, len) { return { getChannelData: () => new Float32Array(len), length: len }; }
@@ -2242,6 +2252,111 @@ async function partV() {
   }
 }
 
+/* ============================================================================
+ * PART W — v1.5.18: strings drone ensemble, Stop↔drone UI sync, metro noise
+ * read-offset cap, droneFreqs voicing fallback
+ * ============================================================================ */
+async function partW() {
+  /* ---- W1: 'strings' drone = symmetric -7c/+7c ensemble pair, retuneable ---- */
+  {
+    const { w, d, errors } = await boot(null);
+    await wait(60);
+    setSel(w, d, 'droneToneSel', 'strings');
+    await wait(20);
+    /* root voicing (default) = one note; enable the drone from the checkbox */
+    setCb(w, d, 'droneCb', true);
+    await wait(40);
+    const oscs = w.__oscs;
+    check('W1: strings drone spawns a 2-osc ensemble pair (not 1 flat saw)',
+      oscs.length === 2, 'n=' + oscs.length);
+    const dets = oscs.map(o => o.detune.value).sort((a, b) => a - b);
+    check('W1: detunes are exactly [-7, +7]',
+      dets.length === 2 && dets[0] === -7 && dets[1] === 7, JSON.stringify(dets));
+    check('W1: mean detune === 0 (not uniformly flat)',
+      dets.length === 2 && dets.reduce((a, b) => a + b, 0) / dets.length === 0,
+      JSON.stringify(dets));
+    const c3 = w.SA.Theory.midiToFreq(48); /* C major root → C3 */
+    check('W1: both voices tuned to the C3 root',
+      oscs.length === 2 && oscs.every(o => Math.abs(o.frequency.value - c3) < 0.01),
+      oscs.map(o => o.frequency.value.toFixed(2)).join(','));
+    /* refreshDroneRoot must retune BOTH oscillators cleanly on a key change */
+    setSel(w, d, 'keySel', 'G');
+    await wait(60);
+    const g3 = w.SA.Theory.midiToFreq(48 + 7);
+    check('W1: refreshDroneRoot retunes both voices to G (not just one)',
+      oscs.every(o => o.frequency.lastTarget !== undefined &&
+        Math.abs(o.frequency.lastTarget - g3) < 0.01),
+      oscs.map(o => o.frequency.lastTarget).join(','));
+    check('W1: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+
+  /* ---- W2: stopPlayback() syncs drone state + checkbox + storage ---- */
+  {
+    const { w, d, errors, store } = await boot(null);
+    await wait(60);
+    setCb(w, d, 'droneCb', true);
+    await wait(20);
+    check('W2: drone armed + checkbox on before Play',
+      w.SA.App.getState().droneOn === true && d.getElementById('droneCb').checked === true,
+      'state=' + w.SA.App.getState().droneOn);
+    d.getElementById('playBtn').click();
+    await wait(80);
+    check('W2: transport running with drone on',
+      w.SA.Audio.transport.running === true && w.__oscs.length > 0,
+      'running=' + w.SA.Audio.transport.running + ' oscs=' + w.__oscs.length);
+    d.getElementById('playBtn').click();   /* Stop */
+    await wait(80);
+    check('W2: Stop clears state.droneOn',
+      w.SA.App.getState().droneOn === false, String(w.SA.App.getState().droneOn));
+    check('W2: Stop unchecks #droneCb (UI agrees with silent audio)',
+      d.getElementById('droneCb').checked === false, String(d.getElementById('droneCb').checked));
+    check('W2: Stop persists droneOn:false',
+      (store[LS_KEY] || '').indexOf('"droneOn":false') >= 0,
+      (store[LS_KEY] || '').slice(0, 60));
+    check('W2: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+
+  /* ---- W3: rim/hat noise read offsets stay within half the 1.0s buffer ----
+   * Math.random is pinned to 0.9: with the old `Math.random()` offset the rim
+   * click would start at 0.9s of a 1.0s buffer (truncated); the fix caps the
+   * offset at 0.45s. Deterministic — no reliance on sampling luck. */
+  for (const tone of ['rim', 'hat']) {
+    const { w, d, errors } = await boot({ metroOn: true, metroTone: tone });
+    await wait(60);
+    w.Math.random = () => 0.9;
+    d.getElementById('playBtn').click();
+    await pump(w, 2.0);
+    const bufs = w.__events.filter(e => e.kind === 'buf');
+    check('W3: ' + tone + ' metronome fired noise ticks',
+      bufs.length >= 2, 'bufs=' + bufs.length);
+    check('W3: ' + tone + ' noise offsets capped < 0.5 (no buffer truncation)',
+      bufs.length > 0 && bufs.every(e => e.offset !== undefined && e.offset < 0.5),
+      'offsets=' + bufs.map(e => e.offset).slice(0, 8).join(','));
+    check('W3: ' + tone + ' no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+
+  /* ---- W4: droneFreqs falls back to the root voicing for garbage input ---- */
+  {
+    const { w, errors } = await boot(null);
+    await wait(60);
+    const A = w.SA.Audio;
+    let threw = null;
+    try {
+      A.setDrone(true, 0, 'not_a_voicing', 'saw');
+    } catch (e) { threw = e; }
+    check('W4: setDrone with an unknown voicing does not throw',
+      threw === null, threw ? String(threw && threw.message) : '');
+    check('W4: fallback spawned the root-voicing drone (1 osc, no error events)',
+      w.__oscs.length === 1 && errors.length === 0,
+      'oscs=' + w.__oscs.length + ' errors=' + errors.slice(0, 2).join(' | '));
+    A.setDrone(false, 0, 'root', 'saw');
+    w.close();
+  }
+}
+
 /* ============================================================================ */
 (async function main() {
   console.log('Exploration suite — untested functionalities & corrupted settings');
@@ -2269,6 +2384,7 @@ async function partV() {
   if (run('T')) await partT();
   if (run('U')) await partU();
   if (run('V')) await partV();
+  if (run('W')) await partW();
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) {
     console.log('\nFAILURES:');

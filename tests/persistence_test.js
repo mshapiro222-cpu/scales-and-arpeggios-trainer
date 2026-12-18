@@ -24,6 +24,9 @@ function check(name, cond, extra) {
 
 /* ---------- AudioContext stub (no real audio in sandbox) ---------- */
 function makeAudioStub(w) {
+  /* v1.5.18 additive: record every created oscillator node so tests can
+   * inspect type / detune / frequency AFTER the app mutates them */
+  w.__oscs = [];
   function param(v) {
     return {
       value: v || 0,
@@ -31,7 +34,7 @@ function makeAudioStub(w) {
       cancelScheduledValues() { return this; },
       exponentialRampToValueAtTime() { return this; },
       linearRampToValueAtTime() { return this; },
-      setTargetAtTime() { return this; }
+      setTargetAtTime(t) { this.lastTarget = t; return this; }
     };
   }
   function node(extra) {
@@ -44,7 +47,11 @@ function makeAudioStub(w) {
     }
     resume() { return Promise.resolve(); }
     createGain() { return node({ gain: param(1) }); }
-    createOscillator() { return node({ type: 'sine', frequency: param(440), detune: param(0) }); }
+    createOscillator() {
+      const n = node({ type: 'sine', frequency: param(440), detune: param(0) });
+      w.__oscs.push(n);
+      return n;
+    }
     createBiquadFilter() { return node({ type: 'lowpass', frequency: param(350), Q: param(1) }); }
     createWaveShaper() { return node({ curve: null }); }
     createBufferSource() { return node({ buffer: null, playbackRate: param(1) }); }
@@ -93,6 +100,26 @@ function setCheckbox(w, id, checked) {
   cb.checked = checked;
   cb.dispatchEvent(new w.Event('change', { bubbles: true }));
   return true;
+}
+
+/* ---------- v1.5.18 helpers: async reload-with-saved-settings ---------- */
+const waitMs = ms => new Promise(r => setTimeout(r, ms));
+async function bootWait(w) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < 5000) {
+    if (w.SA && w.SA.App && w.SA.App.getState && w.document.getElementById('playBtn')) return true;
+    await waitMs(20);
+  }
+  return false;
+}
+/* close prev page, seed the store, load a fresh one, wait for app ready */
+async function reloadWith(json, prevDom) {
+  if (prevDom) prevDom.window.close();
+  if (json === null) delete store[LS_KEY];
+  else store[LS_KEY] = json;
+  const dom = loadPage();
+  await bootWait(dom.window);
+  return dom;
 }
 
 /* ================= PHASE 1: fresh page, change settings through the UI ==== */
@@ -211,8 +238,62 @@ setTimeout(() => {
                 check('B4: unknown stored keys ignored (no __injected in state)',
                   !('__injected' in s4), Object.keys(s4).filter(k => k === '__injected'));
 
-                console.log('\n' + (fails === 0 ? 'ALL PERSISTENCE TESTS PASSED' : fails + ' PERSISTENCE FAILURES'));
-                process.exit(fails === 0 ? 0 : 1);
+                /* ============ PHASE 4: v1.5.18 round-trip desync fixes ============ */
+                (async function phase4() {
+                  try {
+                    /* (a) fresh defaults: swingRatio 2/3 must still map cleanly
+                     *     onto the '0.667' option (nearest-value restore) */
+                    let dom = await reloadWith(null, dom4);
+                    let w = dom.window, d = w.document;
+                    let sel = d.getElementById('swingSel');
+                    check('P4a: default swingRatio 2/3 restores to #swingSel "0.667"',
+                      Math.abs(w.SA.App.getState().swingRatio - 2 / 3) < 1e-9 && sel.value === '0.667',
+                      { state: w.SA.App.getState().swingRatio, sel: sel.value });
+
+                    /* (b) saved 0.72 / 0.58 restore to their OWN options — the
+                     *     old hardcoded '0.667' left the select desynced from
+                     *     state (and the next user change silently overwrote
+                     *     the saved ratio) */
+                    for (const ratio of [0.72, 0.58]) {
+                      dom = await reloadWith(JSON.stringify({ swingRatio: ratio, swing: true }), dom);
+                      w = dom.window; d = w.document;
+                      sel = d.getElementById('swingSel');
+                      check('P4b: saved swingRatio ' + ratio + ' restores to #' + 'swingSel "' + ratio + '"',
+                        w.SA.App.getState().swingRatio === ratio && sel.value === String(ratio),
+                        { state: w.SA.App.getState().swingRatio, sel: sel.value });
+                    }
+
+                    /* (c) saved droneTone 'organ' with droneOn false: the tone
+                     *     select must restore, the drone must stay silent at
+                     *     boot, and enabling it from the checkbox WITHOUT
+                     *     pressing Play must spawn the organ's 4 sine partials
+                     *     — not the audio module's default single sawtooth */
+                    dom = await reloadWith(JSON.stringify({ droneTone: 'organ', droneOn: false }), dom);
+                    w = dom.window; d = w.document;
+                    check('P4c: saved droneTone "organ" restores to #droneToneSel',
+                      d.getElementById('droneToneSel').value === 'organ',
+                      d.getElementById('droneToneSel').value);
+                    check('P4c: drone stays silent at boot when droneOn false',
+                      d.getElementById('droneCb').checked === false && w.__oscs.length === 0,
+                      'oscs=' + w.__oscs.length);
+                    setCheckbox(w, 'droneCb', true);
+                    await waitMs(60);
+                    const types = w.__oscs.map(o => o.type);
+                    const freqs = w.__oscs.map(o => o.frequency.value);
+                    const base = w.SA.Theory.midiToFreq(48); /* C major root → C3 */
+                    check('P4c: enabling drone before Play spawns 4 organ sine partials (not 1 sawtooth)',
+                      w.__oscs.length === 4 && types.every(t => t === 'sine'),
+                      { n: w.__oscs.length, types: types.join(',') });
+                    check('P4c: organ partials sit at 1x-4x the C3 root, all 0 cents',
+                      Math.abs(freqs[0] - base) < 0.01 && Math.abs(freqs[1] - 2 * base) < 0.01 &&
+                      Math.abs(freqs[2] - 3 * base) < 0.01 && Math.abs(freqs[3] - 4 * base) < 0.01 &&
+                      w.__oscs.every(o => o.detune.value === 0),
+                      freqs.map(f => f.toFixed(1)).join(','));
+
+                    console.log('\n' + (fails === 0 ? 'ALL PERSISTENCE TESTS PASSED' : fails + ' PERSISTENCE FAILURES'));
+                    process.exit(fails === 0 ? 0 : 1);
+                  } catch (e) { console.error('Test error:', e); process.exit(2); }
+                })();
               } catch (e) { console.error('Test error:', e); process.exit(2); }
             }, 100);
           } catch (e) { console.error('Test error:', e); process.exit(2); }

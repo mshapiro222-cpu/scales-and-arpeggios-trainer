@@ -309,7 +309,9 @@ window.SA = window.SA || {};
         g2.gain.exponentialRampToValueAtTime(0.9 * vel, time + 0.001);
         g2.gain.exponentialRampToValueAtTime(0.0001, time + 0.06);
         n.connect(bp); bp.connect(g2); g2.connect(channels.metronome);
-        n.start(time, Math.random()); n.stop(time + 0.1);
+        /* v1.5.18: cap the random read offset at half the 1.0s noise buffer —
+         * an offset near 1.0 truncated the click against the buffer end. */
+        n.start(time, Math.random() * 0.5); n.stop(time + 0.1);
         break;
       }
       case 'hat': {
@@ -323,7 +325,7 @@ window.SA = window.SA || {};
         g3.gain.exponentialRampToValueAtTime(0.85 * vel, time + 0.001);
         g3.gain.exponentialRampToValueAtTime(0.0001, time + dec);
         n2.connect(hp); hp.connect(g3); g3.connect(channels.metronome);
-        n2.start(time, Math.random()); n2.stop(time + dec + 0.05);
+        n2.start(time, Math.random() * 0.5); n2.stop(time + dec + 0.05);
         break;
       }
       case 'beep': {
@@ -380,12 +382,22 @@ window.SA = window.SA || {};
     triangle: { label: 'Triangle (warm)',     wave: 'triangle', gain: 0.24, lp: 1800, detune: 0 },
     organ:    { label: 'Drawbar organ',       wave: 'sine',     gain: 0.11, lp: 3400, detune: 0,
                 harmonics: [1, 2, 3, 4], hGains: [1, 0.55, 0.4, 0.28] },
-    strings:  { label: 'Strings (ensemble)',  wave: 'sawtooth', gain: 0.10, lp: 1500, detune: 7 }
+    strings:  { label: 'Strings (ensemble)',  wave: 'sawtooth', gain: 0.10, lp: 1500, detune: 7,
+                /* v1.5.18: explicit two-voice ensemble. With the old default
+                 * harmonics [1], hi === 0 was the only partial, so every note
+                 * spawned ONE sawtooth detuned -7c — a uniformly flat drone,
+                 * not an ensemble. Two unit harmonics spawn the symmetric
+                 * -7c/+7c pair per note (mean detune 0); refreshDroneRoot
+                 * retunes both via the note-major j -> (i, hi) layout. */
+                harmonics: [1, 1], hGains: [0.65, 0.65] }
   };
 
   function droneFreqs(rootPc) {
     var baseMidi = 48 + rootPc; /* C3-range root */
-    return DRONE_INTERVALS[droneVoicing].map(function (iv) {
+    /* v1.5.18: fall back to the root voicing for an unknown voicing name so a
+     * stale/garbage persisted value can't crash drone start-up. */
+    var intervals = DRONE_INTERVALS[droneVoicing] || DRONE_INTERVALS.root;
+    return intervals.map(function (iv) {
       return SA.Theory.midiToFreq(baseMidi + iv);
     });
   }

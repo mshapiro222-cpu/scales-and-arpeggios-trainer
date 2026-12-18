@@ -844,7 +844,16 @@ window.SA = window.SA || {};
     [['0.58', 'Light 58%'], ['0.667', 'Classic 66.7%'], ['0.72', 'Heavy 72%']].forEach(function (o) {
       swingSel.appendChild(el('option', { value: o[0], text: o[1] }));
     });
-    swingSel.value = '0.667';
+    /* v1.5.18: restore the option whose numeric value is CLOSEST to the
+     * persisted ratio instead of hardcoding '0.667' — a saved 0.58/0.72 used
+     * to snap the select back to Classic while state kept the saved value
+     * (UI/state desync). The default 2/3 maps cleanly to '0.667'. */
+    var bestSwing = '0.667', bestDist = Infinity;
+    Array.prototype.forEach.call(swingSel.options, function (o) {
+      var dist = Math.abs(parseFloat(o.value) - state.swingRatio);
+      if (dist < bestDist) { bestDist = dist; bestSwing = o.value; }
+    });
+    swingSel.value = bestSwing;
     swingSel.addEventListener('change', function () {
       state.swingRatio = parseFloat(swingSel.value);
       A.transport.swingRatio = state.swingRatio;
@@ -1020,6 +1029,17 @@ window.SA = window.SA || {};
   function stopPlayback() {
     A.stop();
     A.setDrone(false);
+    /* v1.5.18: Stop is a clean all-stop — the drone was sounding while the
+     * transport ran, so it just went silent here. Sync state + checkbox +
+     * storage instead of leaving #droneCb checked while no drone sounds
+     * (UI/audio desync; the next Play would then restart a drone the user
+     * never re-armed). */
+    if (state.droneOn) {
+      state.droneOn = false;
+      var dcb = $('droneCb');
+      if (dcb) dcb.checked = false;
+      saveSettings();
+    }
     if (guitarBoard) guitarBoard.setActive(null);
     if (bassBoard) bassBoard.setActive(null);
     $('playBtn').textContent = '▶ Play';
@@ -1593,7 +1613,10 @@ window.SA = window.SA || {};
       cb.checked = state.droneOn;
       cb.addEventListener('change', function () {
         state.droneOn = cb.checked;
-        A.setDrone(state.droneOn, rootPc(), state.droneVoicing);
+        /* v1.5.18: pass the tone too — without it the audio module kept its
+         * own 'saw' default, so toggling the drone on before Play ignored a
+         * persisted 'organ'/'strings' selection (UI/audio desync). */
+        A.setDrone(state.droneOn, rootPc(), state.droneVoicing, state.droneTone);
         saveSettings();
       });
       onWrap.appendChild(cb); onWrap.appendChild(document.createTextNode('Enable drone'));
@@ -1606,7 +1629,7 @@ window.SA = window.SA || {};
       voicingSel.value = state.droneVoicing;
       voicingSel.addEventListener('change', function () {
         state.droneVoicing = voicingSel.value;
-        A.setDrone(state.droneOn, rootPc(), state.droneVoicing);
+        A.setDrone(state.droneOn, rootPc(), state.droneVoicing, state.droneTone);
         saveSettings();
       });
       g.appendChild(voicingSel);
@@ -2125,6 +2148,11 @@ window.SA = window.SA || {};
     A.transport.metroFeel = state.metroFeel;
     A.transport.guitarTone = state.guitarTone;
     A.transport.bassTone = state.bassTone;
+    /* v1.5.18: push the persisted (or just-reset) drone tone into the audio
+     * module at build time, so it takes effect even before Play is pressed —
+     * the module's internal droneTone used to sit on its 'saw' default until
+     * the user touched the tone select. */
+    A.setDroneTone(state.droneTone);
 
     /* reflect any restored custom-pattern / below-root state in the UI */
     updateCustomUI();
