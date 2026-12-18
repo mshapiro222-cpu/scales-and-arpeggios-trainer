@@ -229,10 +229,13 @@ window.SA = window.SA || {};
     return state.tab === 'arpeggios' ? currentArp().semis : currentScale().semis;
   }
 
-  /* Does the active shape (position) system apply to the current tab? */
-  function shapesEnabled() {
+  /* Does the active shape (position) system apply to the current tab?
+   * ignoreMode: for the selector UI, where 'off' must NOT empty the option
+   * list (otherwise picking "Off — full neck" collapses the dropdown to a
+   * single disabled option with no way back to auto/manual). */
+  function shapesEnabled(ignoreMode) {
     return (state.tab === 'scales' || state.tab === 'arpeggios') &&
-      state.shapeMode !== 'off' && state.tuning !== 'bass';
+      (ignoreMode || state.shapeMode !== 'off') && state.tuning !== 'bass';
   }
 
   /* Compute the active CAGED shape list for the current theory.
@@ -244,6 +247,15 @@ window.SA = window.SA || {};
    * back" drill. */
   function computeShapes() {
     if (!shapesEnabled()) return [];
+    return shapesForTheory();
+  }
+
+  /* Option-list shapes: like computeShapes() but 'off' does not empty them. */
+  function shapesForUI() {
+    return shapesEnabled(true) ? shapesForTheory() : [];
+  }
+
+  function shapesForTheory() {
     if (state.tab === 'arpeggios') {
       /* arpeggio runs already include every chord tone in the window (root and
        * below), so `belowRoot` is a no-op here — passed for a uniform call. */
@@ -1138,7 +1150,7 @@ window.SA = window.SA || {};
     sel.innerHTML = '';
     var off = el('option', { value: 'off', text: 'Off — full neck' });
     sel.appendChild(off);
-    var shapes = computeShapes();
+    var shapes = shapesForUI();
     if (!shapes.length) {
       sel.disabled = true;
       sel.value = 'off';

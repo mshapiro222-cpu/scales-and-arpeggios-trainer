@@ -888,6 +888,113 @@ async function partJ() {
   boot2.w.close();
 }
 
+/* -------------------------------------------------------------------------- */
+/* K — LIVE AUDIO-LAYER CHANGES WHILE PLAYING                                 */
+/* The chaos harness mutates pattern/shape/key/scale/subdivision, but the     */
+/* audio-layer controls (drone, bass, tones, feel, shapes off, mixer) have    */
+/* only been exercised from a stopped state. These must apply live without    */
+/* dropping the transport or throwing.                                        */
+/* -------------------------------------------------------------------------- */
+async function partK() {
+  console.log('\n=== (K) Live audio-layer changes while playing ===');
+  const { w, d, errors } = await boot(null);
+  const st = () => w.SA.App.getState();
+  const tr = () => w.SA.Audio.transport;
+  /* drone root sits in the C3 range (midi 48+rootPc -> 130-247 Hz for C
+   * major) while the default auto shape lives at midi 60+ (>= 261 Hz), so
+   * "low osc appeared" is an unambiguous drone-onset signal. */
+  const lowOscs = () => w.__events.filter(e => e.freq > 0 && e.freq < 255).length;
+  const bassEvs = () => tr().getEvents(0).filter(e => e.chan === 'bass');
+
+  d.getElementById('playBtn').click();
+  await pump(w, 0.4);
+  check('K: playing', tr().running);
+
+  /* drone ON mid-play: C3-range oscillators appear immediately */
+  const low0 = lowOscs();
+  setCb(w, d, 'droneCb', true);
+  await pump(w, 0.05);
+  check('K: drone on mid-play adds C3-range oscs', lowOscs() > low0,
+    'before=' + low0 + ' after=' + lowOscs());
+
+  /* voicing + tone swaps mid-play rebuild the stack cleanly */
+  setSel(w, d, 'droneVoicingSel', 'pad');
+  await pump(w, 0.1);
+  setSel(w, d, 'droneToneSel', 'organ');
+  await pump(w, 0.1);
+  setSel(w, d, 'droneVoicingSel', 'root');
+  await pump(w, 0.1);
+  check('K: drone voicing/tone swaps clean', errors.length === 0,
+    errors.slice(0, 2).join(' | '));
+  check('K: transport still running after drone swaps', tr().running);
+
+  setCb(w, d, 'droneCb', false);
+  await pump(w, 0.1);
+  check('K: drone off', st().droneOn === false);
+
+  /* bass ON mid-play: bass events appear; pattern + tone apply live */
+  setCb(w, d, 'bassCb', true);
+  await pump(w, 0.2);
+  check('K: bass events mid-play', bassEvs().length > 0, 'n=' + bassEvs().length);
+  const b0 = JSON.stringify(bassEvs());
+  setSel(w, d, 'bassPatternSel', 'walk');
+  await pump(w, 0.2);
+  check('K: bass pattern change rebuilds', JSON.stringify(bassEvs()) !== b0);
+  setSel(w, d, 'bassToneSel', 'upright');
+  await pump(w, 0.1);
+  check('K: bass tone live', tr().bassTone === 'upright' && st().bassTone === 'upright',
+    'transport=' + tr().bassTone + ' state=' + st().bassTone);
+
+  /* metronome feel applies live (scheduler reads transport.metroFeel) */
+  setSel(w, d, 'metroFeelSel', 'backbeat');
+  check('K: metro feel live', tr().metroFeel === 'backbeat', 'feel=' + tr().metroFeel);
+
+  /* shapes off -> full-neck fallback, back to auto rebuilds shape events.
+   * Regression: 'off' used to collapse the dropdown to a single disabled
+   * option (shapesForUI fix) — the option list must survive the mode. */
+  setSel(w, d, 'shapeSel', 'off');
+  await pump(w, 0.2);
+  check('K: shapes off', st().shapeMode === 'off');
+  const offOpts = [...d.getElementById('shapeSel').options].map(o => o.value);
+  check('K: off keeps full option list + enabled',
+    offOpts.join(',') === 'off,auto,0,1,2,3,4' && !d.getElementById('shapeSel').disabled,
+    'opts=' + offOpts.join(','));
+  const g0 = JSON.stringify(tr().getEvents(0).filter(e => e.chan === 'guitar'));
+  setSel(w, d, 'shapeSel', 'auto');
+  await pump(w, 0.2);
+  const g1 = JSON.stringify(tr().getEvents(0).filter(e => e.chan === 'guitar'));
+  check('K: shapes auto restores + rebuilds', st().shapeMode === 'auto' && g1 !== g0,
+    'mode=' + st().shapeMode);
+
+  /* guitar tone swap mid-play */
+  setSel(w, d, 'guitarToneSel', 'od');
+  await pump(w, 0.1);
+  check('K: guitar tone swap clean', errors.length === 0,
+    errors.slice(0, 2).join(' | '));
+
+  /* mixer: mute/unmute + volume while playing */
+  d.getElementById('mixerBtn').click();
+  const gch = [...d.querySelectorAll('.mixer-ch')]
+    .find(c => c.querySelector('.mixer-label').textContent === 'Guitar');
+  const gmb = gch.querySelector('.btn-mute');
+  gmb.click();
+  check('K: guitar muted mid-play', w.SA.Audio.getMixer().guitar.muted === true);
+  gmb.click();
+  check('K: guitar unmuted', w.SA.Audio.getMixer().guitar.muted === false);
+  const slider = gch.querySelector('input[type=range]');
+  slider.value = '50';
+  slider.dispatchEvent(new w.Event('input', { bubbles: true }));
+  check('K: volume live', Math.abs(w.SA.Audio.getMixer().guitar.vol - 0.5) < 0.01,
+    'vol=' + w.SA.Audio.getMixer().guitar.vol);
+
+  /* still playing, still generating */
+  await pump(w, 0.5);
+  check('K: transport still running at end', tr().running);
+  check('K: no errors across all live audio changes', errors.length === 0,
+    errors.slice(0, 2).join(' | '));
+  w.close();
+}
+
 /* ============================================================================ */
 (async function main() {
   console.log('Exploration suite — untested functionalities & corrupted settings');
@@ -903,6 +1010,7 @@ async function partJ() {
   if (run('H')) await partH();
   if (run('I')) await partI();
   if (run('J')) await partJ();
+  if (run('K')) await partK();
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) {
     console.log('\nFAILURES:');
