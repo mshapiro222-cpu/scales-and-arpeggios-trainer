@@ -472,8 +472,8 @@ footer {
   </footer>
 
 <script>
-window.SA_VERSION = "1.5.13";
-window.SA_BUILDDATE = "2026-12-18 17:56";
+window.SA_VERSION = "1.5.14";
+window.SA_BUILDDATE = "2026-12-18 18:25";
 </script>
 <script>
 /* ============================================================
@@ -3916,7 +3916,7 @@ window.SA = window.SA || {};
     updateCustomUI();
     /* repaint the banner at the chord actually playing (mid-play tab switches
      * must not snap back to loop 0 / chord 0) */
-    if (tab === 'cycle') updateCycleBanner(A.transport.running ? A.transport._loopIndex : 0);
+    if (tab === 'cycle') updateCycleBanner(null);
     if (A.transport.running) refreshEvents();
     saveSettings();
   }
@@ -4188,7 +4188,7 @@ window.SA = window.SA || {};
        * banner now, otherwise NOW/UP NEXT stay stale until the next chord
        * boundary (the memo suppresses re-renders while idx is unchanged) */
       _lastBannerLoop = _lastBannerIdx = -1;
-      if (state.tab === 'cycle') updateCycleBanner(A.transport.running ? A.transport._loopIndex : 0);
+      if (state.tab === 'cycle') updateCycleBanner(null);
       if (A.transport.running) refreshEvents();
       saveSettings();
     });
@@ -4201,17 +4201,39 @@ window.SA = window.SA || {};
       state.cycleBars = +barsSel.value;
       /* chordSpan changed: same memo/banner treatment as the order handler */
       _lastBannerLoop = _lastBannerIdx = -1;
-      if (state.tab === 'cycle') updateCycleBanner(A.transport.running ? A.transport._loopIndex : 0);
+      if (state.tab === 'cycle') updateCycleBanner(null);
       if (A.transport.running) refreshEvents();
       saveSettings();
     });
   }
 
-  function updateCycleBanner(loopIndex) {
+  function updateCycleBanner(forcedLoopIndex) {
+    /* Callers without an explicit loop index (tab switches, order/bars and
+     * theory changes) must derive the position from the transport clock the
+     * same way updateCycleBannerLive does: transport._loopIndex and
+     * transport.loopBeats can be STALE at repaint time, because those changes
+     * re-anchor the transport in refreshEvents(), which runs after the
+     * repaint. A stale _loopIndex paints a phantom progression (e.g. a
+     * cache-missing shuffle for a loop the transport never reaches) and a
+     * stale loopBeats gives the wrong chord index. computeLoopBeats()
+     * reflects the just-updated state, so the derivation matches what
+     * refreshEvents() will anchor to. */
+    var loopIndex = forcedLoopIndex;
+    var idx;
+    if (loopIndex == null && A.transport.running && A.transport._startTime) {
+      var ctx = A.ensureContext();
+      var bd = 60 / A.transport.bpm;
+      var totalBeats = Math.max(1, computeLoopBeats());
+      var elapsed = (ctx.currentTime - A.transport._startTime) / bd;
+      if (elapsed < 0) elapsed = 0;
+      var loopIdx = Math.floor(elapsed / totalBeats);
+      loopIndex = loopIdx;
+      idx = Math.floor((elapsed - loopIdx * totalBeats) / (4 * state.cycleBars)) % 7;
+    }
     var chords = cycleChordsForLoop(loopIndex || 0);
     var nowEl = $('nowChord'), nextEl = $('nextChord');
     if (!nowEl || !chords.length) return;
-    var idx = currentCycleChordIndex();
+    if (idx == null) idx = currentCycleChordIndex();
     /* UP NEXT must show the chord that actually FOLLOWS now — not now itself
      * (the old setCycleBanner(chords, chords, idx, idx) duplicated NOW into
      * UP NEXT whenever playback was stopped or a setting repainted the banner).
@@ -4598,7 +4620,7 @@ window.SA = window.SA || {};
        * live tick repaints too, and repaint the static banner at the chord
        * actually playing rather than snapping back to loop 0 / chord 0. */
       _lastBannerLoop = _lastBannerIdx = -1;
-      updateCycleBanner(A.transport.running ? A.transport._loopIndex : 0);
+      updateCycleBanner(null);
     }
     if (A.transport.running) refreshEvents();
   }

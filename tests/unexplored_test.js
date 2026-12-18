@@ -1631,6 +1631,72 @@ async function partT() {
     check('T3: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
     w.close();
   }
+
+  /* --- T4: static banner random-order look-ahead, mid-play ---
+   * On the last chord of a random-order loop a STATIC repaint (tab switch)
+   * must predict the FIRST chord of the NEXT loop's shuffle — and that
+   * prediction must match what the sequencer actually plays when the loop
+   * wraps (differential oracle: banner prediction vs. loop-1 reality; both
+   * paths share cycleOrderCache). The random branch is only reachable while
+   * playing on chord 6, so T1-T3 never touch it. */
+  {
+    const { w, d, errors } = await boot(null);
+    const st = () => w.SA.App.getState();
+    d.querySelector('[data-tab="cycle"]').click();
+    await wait(60);
+    setSel(w, d, 'cycleOrderSel', 'random');
+    check('T4: cycle order = random', st().cycleOrder === 'random');
+
+    /* deterministic shuffle so the scenario is reproducible */
+    let seed = 987654321;
+    w.Math.random = function () {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed / 2147483648;
+    };
+
+    w.SA.App.setBpm(200); /* 28-beat loop (7 chords x 1 bar) = 8.4 s virtual */
+    d.getElementById('playBtn').click();
+    await wait(80);
+    await pump(w, 7.5); /* ~beat 25 of loop 0 -> last chord (idx 6) */
+
+    const nowTxt = () => d.querySelector('#nowChord .banner-chord').textContent;
+    const nextTxt = () => d.querySelector('#nextChord .banner-chord').textContent;
+    const t0 = w.SA.Audio.transport;
+    check('T4: mid-play on loop 0, last chord',
+      t0.running && t0._loopIndex === 0 &&
+      Math.floor((7.5 - 0.06) / (60 / t0.bpm) / 4) === 6,
+      'loopIdx=' + t0._loopIndex);
+    const nowBefore = nowTxt();
+    const nextPredicted = nextTxt();
+    check('T4: live banner already looks ahead (UP NEXT != NOW)',
+      nextPredicted !== nowBefore,
+      'now=' + nowBefore + ' next=' + nextPredicted);
+
+    /* static repaint mid-play: switch tabs away and back */
+    d.querySelector('[data-tab="scales"]').click();
+    await wait(40);
+    d.querySelector('[data-tab="cycle"]').click();
+    await wait(60);
+    check('T4: static repaint keeps UP NEXT != NOW',
+      nextTxt() !== nowTxt(), 'now=' + nowTxt() + ' next=' + nextTxt());
+    check('T4: static repaint predicts the same chord as the live banner',
+      nextTxt() === nextPredicted && nowTxt() === nowBefore,
+      'static now=' + nowTxt() + ' next=' + nextTxt());
+
+    /* let the loop wrap: loop 1 chord 0 becomes NOW */
+    await pump(w, 1.6);
+    await wait(150);
+    check('T4: prediction matched reality — loop 1 NOW === predicted UP NEXT',
+      nowTxt() === nextPredicted,
+      'predicted=' + nextPredicted + ' actual=' + nowTxt());
+    check('T4: playback advanced into loop 1',
+      w.SA.Audio.transport._loopIndex >= 1,
+      'loopIdx=' + w.SA.Audio.transport._loopIndex);
+
+    d.getElementById('playBtn').click();
+    check('T4: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
 }
 
 /* ============================================================================ */
