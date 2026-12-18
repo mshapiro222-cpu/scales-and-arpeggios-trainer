@@ -44,10 +44,13 @@ function check(name, cond, detail) {
 function makeAudioStub(w) {
   const events = [];
   w.__events = events;
+  /* additive: record setTargetAtTime targets (drone retune + mixer gains);
+     readers filter by value range — no existing check reads this */
+  w.__freqTargets = [];
   function param(v) {
     return { value: v || 0, setValueAtTime() { return this; }, cancelScheduledValues() { return this; },
       exponentialRampToValueAtTime() { return this; }, linearRampToValueAtTime() { return this; },
-      setTargetAtTime() { return this; } };
+      setTargetAtTime(t) { w.__freqTargets.push(t); return this; } };
   }
   function node(extra) {
     const n = Object.assign({ connect(d) { return d; }, disconnect() {},
@@ -1067,6 +1070,55 @@ async function partL() {
   w.close();
 }
 
+/* -------------------------------------------------------------------------- */
+/* M — DRONE RETUNE ON LIVE KEY CHANGE                                        */
+/* onTheoryChange routes A.refreshDroneRoot(rootPc()); with the drone playing */
+/* and voicing 'root' (default: single osc at midi 48+rootPc), switching key  */
+/* C -> G must retarget the drone osc from ~130.8 Hz (C3) to ~196.0 Hz (G3), */
+/* and back. setTargetAtTime targets are recorded in w.__freqTargets; mixer   */
+/* gains are 0-1 so frequency-range filtering separates them cleanly.         */
+/* -------------------------------------------------------------------------- */
+async function partM() {
+  console.log('\n=== (M) Drone retune on live key change ===');
+  const { w, d, errors } = await boot(null);
+  const st = () => w.SA.App.getState();
+  const tr = () => w.SA.Audio.transport;
+  const freqTargets = () => w.__freqTargets.filter(v => v > 20 && v < 2000);
+
+  setCb(w, d, 'droneCb', true);
+  await pump(w, 0.3);
+  check('M: drone on', st().droneOn === true);
+  d.getElementById('playBtn').click();
+  await pump(w, 0.4);
+  check('M: transport running with drone', tr().running);
+
+  /* key C -> G: drone root must follow (C3 130.81 -> G3 196.00) */
+  const before = freqTargets().length;
+  setSel(w, d, 'keySel', 'G');
+  await pump(w, 0.2);
+  const afterG = freqTargets().slice(before);
+  check('M: key change retunes drone to G3',
+    afterG.some(v => Math.abs(v - 196.0) < 0.5),
+    'targets=' + afterG.map(v => v.toFixed(1)).join(','));
+  check('M: old C3 root no longer targeted',
+    !afterG.some(v => Math.abs(v - 130.81) < 0.5),
+    'targets=' + afterG.map(v => v.toFixed(1)).join(','));
+
+  /* G -> C: back to the original root */
+  const before2 = freqTargets().length;
+  setSel(w, d, 'keySel', 'C');
+  await pump(w, 0.2);
+  const afterC = freqTargets().slice(before2);
+  check('M: key change back retunes drone to C3',
+    afterC.some(v => Math.abs(v - 130.81) < 0.5),
+    'targets=' + afterC.map(v => v.toFixed(1)).join(','));
+
+  check('M: transport still running', tr().running);
+  check('M: no errors across drone retune', errors.length === 0,
+    errors.slice(0, 2).join(' | '));
+  w.close();
+}
+
 /* ============================================================================ */
 (async function main() {
   console.log('Exploration suite — untested functionalities & corrupted settings');
@@ -1084,6 +1136,7 @@ async function partL() {
   if (run('J')) await partJ();
   if (run('K')) await partK();
   if (run('L')) await partL();
+  if (run('M')) await partM();
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) {
     console.log('\nFAILURES:');
