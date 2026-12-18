@@ -472,8 +472,8 @@ footer {
   </footer>
 
 <script>
-window.SA_VERSION = "1.5.15";
-window.SA_BUILDDATE = "2026-12-18 19:10";
+window.SA_VERSION = "1.5.16";
+window.SA_BUILDDATE = "2026-12-18 21:39";
 </script>
 <script>
 /* ============================================================
@@ -2165,7 +2165,7 @@ window.SA = window.SA || {};
     onStep: null,          /* ({beat, midi, chan, time}) for fretboard lighting */
     _timer: null,
     _nextStepTime: 0,
-    _stepIndex: 0,         /* global step counter (subdivision steps) */
+    _stepIndex: 0,       /* global step counter (negative = count-in bar when countIn armed) */
     _loopIndex: 0,
     _startTime: 0
   };
@@ -2182,7 +2182,18 @@ window.SA = window.SA || {};
     if (overrides) Object.keys(overrides).forEach(function (k) { transport[k] = overrides[k]; });
     if (transport.running) return;
     transport.running = true;
-    transport._stepIndex = 0;
+    /* Count-in: when armed, the global step counter starts one count-in bar
+     * BELOW zero. Steps -sub*4 .. -1 are the metronome-only count-in bar and
+     * musical step 0 — the first note of loop 0 — lands exactly 4 beats after
+     * _startTime. Count-in is thus fully separate from musical loop
+     * progression: _loopIndex stays 0 through the count-in and only advances
+     * at real loop boundaries (see advanceStep). The old scheme reused loop
+     * 0's first bar as the count-in and derived a countOffset from
+     * _loopIndex, which flipped 0→1 one bar early in multi-bar loops (the
+     * offset then dropped and loop 0's final bar was silently skipped) and
+     * fired onLoop(1) right after the count-in bar in 1-bar loops (premature
+     * Speed Trainer bump). */
+    transport._stepIndex = transport.countIn ? -transport.subdivision * 4 : 0;
     transport._loopIndex = 0;
     /* A fresh play must never reuse the previous run's event cache: settings
      * (scale / key / shape / tuning / pattern …) may have changed while the
@@ -2223,10 +2234,24 @@ window.SA = window.SA || {};
     var elapsedBeats = (now - transport._startTime) / bd;
     var horizonBeats = SCHEDULE_AHEAD / bd;
     var nextBeat = Math.ceil(elapsedBeats + horizonBeats + 1e-6);
-    /* Keep _loopIndex consistent with the new global step index: a loop spans
-     * loopBeats beats, and the global step at the top of beat `b` is sub*b. */
-    transport._loopIndex = Math.floor(nextBeat / loopBeats);
-    transport._stepIndex = sub * nextBeat;
+    /* Count-in awareness: musical step 0 sits at beat 4 when a count-in is
+     * armed, so the musical beat at snapped beat `nextBeat` is nextBeat - 4.
+     * _startTime is NEVER re-anchored here, so a subdivision change
+     * mid-count-in still starts the music exactly 4 beats after it, and the
+     * musical _loopIndex/_stepIndex stay accurate once the count-in ends. */
+    var musicalBeat = transport.countIn ? nextBeat - 4 : nextBeat;
+    if (musicalBeat < 0) {
+      /* still inside the count-in bar: keep the (negative) step clock on the
+       * new grid at the snapped beat, loop index stays 0 */
+      transport._loopIndex = 0;
+      transport._stepIndex = sub * musicalBeat;
+    } else {
+      /* Keep _loopIndex consistent with the musical step index: a loop spans
+       * loopBeats beats, and the musical step at the top of musical beat `m`
+       * is sub*m. */
+      transport._loopIndex = Math.floor(musicalBeat / loopBeats);
+      transport._stepIndex = sub * musicalBeat;
+    }
     transport._nextStepTime = transport._startTime + nextBeat * bd;
     transport._eventsForLoop = null;
   }
@@ -2265,26 +2290,32 @@ window.SA = window.SA || {};
   function advanceStep() {
     var bd = beatDur();
     var sub = transport.subdivision;
-    var stepInBeat = transport._stepIndex % sub;
-    var beatInLoop = Math.floor(transport._stepIndex / sub) % transport.loopBeats;
+    /* Floor-based decomposition so the negative count-in steps stay on the
+     * grid: beatIdx counts real beats from _startTime (count-in beats are
+     * negative) and step-in-beat is always in [0, sub). */
+    var beatIdx = Math.floor(transport._stepIndex / sub);
+    var stepInBeat = transport._stepIndex - beatIdx * sub;
+    var nextBeatIdx = Math.floor((transport._stepIndex + 1) / sub);
 
     /* time until next step depends on swing placement */
     var cur = swingStepTime(stepInBeat, sub, bd, transport.swing, transport.swingRatio);
-    var nextStep = (transport._stepIndex + 1) % stepsPerBar();
-    var nextBeatInLoop = Math.floor(nextStep / sub);
-    var next;
-    if (nextStep === 0 || nextBeatInLoop !== beatInLoop) {
-      /* crossing into next beat/loop */
-      var curBeatStart = beatInLoop * bd;
-      var nextAbs = (beatInLoop + 1) * bd;
-      var delta = nextAbs - (curBeatStart + cur.t);
-      transport._nextStepTime += Math.max(0.02, delta);
+    if (nextBeatIdx !== beatIdx) {
+      /* crossing into the next beat: the next step lands on the next beat's
+       * grid point, i.e. one beat minus the current step's offset */
+      transport._nextStepTime += Math.max(0.02, bd - cur.t);
     } else {
-      var nxt = swingStepTime(nextStep % sub, sub, bd, transport.swing, transport.swingRatio);
+      var nxt = swingStepTime(stepInBeat + 1, sub, bd, transport.swing, transport.swingRatio);
       transport._nextStepTime += Math.max(0.02, nxt.t - cur.t);
     }
     transport._stepIndex++;
-    if (transport._stepIndex % stepsPerBar() === 0) {
+    /* Loop boundary: ONLY on positive step indices. Negative indices are the
+     * count-in bar, and _stepIndex === 0 is the top of musical step 0 — not a
+     * boundary. The old raw test (`_stepIndex % stepsPerBar() === 0`) flipped
+     * _loopIndex 0→1 one bar early in multi-bar loops (the count-in offset
+     * then dropped to 0 and loop 0's final bar was silently skipped) and fired
+     * onLoop(1) right after the count-in bar in 1-bar loops (premature Speed
+     * Trainer bump). */
+    if (transport._stepIndex > 0 && transport._stepIndex % stepsPerBar() === 0) {
       transport._loopIndex++;
       /* clear the event cache so getEvents() regenerates fresh events
        * (random patterns, new cycle order, changed settings) */
@@ -2297,15 +2328,14 @@ window.SA = window.SA || {};
     var sub = transport.subdivision;
     var bd = beatDur();
     var totalSteps = stepsPerBar();
-    /* Count-in: when enabled, the first bar of loop 0 is metronome-only AND
-     * the sequence itself starts at step 0 right after that bar. Shifting the
-     * musical index by the count-in bar keeps multi-bar loops from losing
-     * their first bar to the count-in (which would start the music
-     * mid-sequence). During the count-in bar itself the raw step index is
-     * used so beats 1–4 of the count-in keep their accents. */
-    var countOffset = (transport.countIn && transport._loopIndex === 0) ? sub * 4 : 0;
-    var inCountInBar = stepIndex < countOffset;
-    var musicalIndex = inCountInBar ? stepIndex : stepIndex - countOffset;
+    /* Count-in: negative step indices ARE the count-in bar (armed in start()),
+     * so musical step 0 is simply stepIndex 0 — no offset arithmetic. The old
+     * scheme derived countOffset from (_loopIndex === 0), which dropped to 0
+     * when _loopIndex flipped one bar early in multi-bar loops and silently
+     * skipped loop 0's final bar. During the count-in bar the metronome still
+     * clicks every beat (accents counted from the top of the count-in bar). */
+    var inCountInBar = stepIndex < 0;
+    var musicalIndex = stepIndex;
     var stepInLoop = ((musicalIndex % totalSteps) + totalSteps) % totalSteps;
     var stepInBeat = stepInLoop % sub;
     var beatInLoop = Math.floor(stepInLoop / sub);
@@ -2317,11 +2347,15 @@ window.SA = window.SA || {};
     /* --- metronome --- */
     if (transport.metroOn) {
       var isBeat = stepInBeat === 0;
-      var beatNum = beatInLoop; /* 0-based within loop */
       if (inCountInBar) {
-        /* count-in bar: click every beat, accented on 1 */
-        if (isBeat) playMetroTick(time, beatNum === 0, transport.metroTone, transport.metroFeel);
+        /* count-in bar: click every beat, accented on 1. Beats are counted
+         * from the TOP of the count-in bar (0..3); the loop-position modular
+         * arithmetic above maps the negative steps elsewhere, so derive the
+         * count-in beat number directly from the step index. */
+        var countBeat = Math.floor((stepIndex + sub * 4) / sub);
+        if (isBeat) playMetroTick(time, countBeat === 0, transport.metroTone, transport.metroFeel);
       } else if (isBeat) {
+        var beatNum = beatInLoop; /* 0-based within loop */
         var accent;
         if (transport.metroFeel === 'backbeat') accent = (beatNum === 1 || beatNum === 3);
         else accent = (beatNum === 0);
@@ -3559,9 +3593,16 @@ window.SA = window.SA || {};
     var t = A.transport;
     if (!t.running || !t._startTime) return 0;
     var ctx = A.ensureContext();
-    var elapsed = ctx.currentTime - t._startTime;
     var bd = 60 / t.bpm;
+    var elapsed = ctx.currentTime - t._startTime;
+    /* Count-in: the first 4 beats are the metronome-only count-in bar and
+     * musical beat 0 starts 4 beats after _startTime. Subtract it and clamp
+     * to 0 so the position — and every chord index derived from it — stays
+     * at chord 0 / loop 0 until the music actually starts, instead of
+     * running a full bar ahead of the audio. */
+    if (t.countIn) elapsed -= 4 * bd;
     var beat = elapsed / bd;
+    if (beat < 0) beat = 0;
     var total = t.loopBeats;
     return ((beat % total) + total) % total;
   }
@@ -4241,6 +4282,11 @@ window.SA = window.SA || {};
       var bd = 60 / A.transport.bpm;
       var totalBeats = Math.max(1, computeLoopBeats());
       var elapsed = (ctx.currentTime - A.transport._startTime) / bd;
+      /* Count-in: subtract the 4-beat count-in bar and clamp to 0 — the
+       * same fix as updateCycleBannerLive()/transportBeatPosition() — so
+       * this static path agrees with the audio instead of running a bar
+       * ahead of it. */
+      if (A.transport.countIn) elapsed -= 4;
       if (elapsed < 0) elapsed = 0;
       var loopIdx = Math.floor(elapsed / totalBeats);
       loopIndex = loopIdx;
@@ -4296,6 +4342,11 @@ window.SA = window.SA || {};
     var bd = 60 / t.bpm;
     var totalBeats = Math.max(1, t.loopBeats || 4);
     var elapsed = (ctx.currentTime - t._startTime) / bd;
+    /* Count-in: subtract the 4-beat count-in bar (musical beat 0 starts 4
+     * beats after _startTime) and clamp to 0, so the progress bar sits at
+     * 0% and chord 0 stays queued until the music actually starts — instead
+     * of running a full bar ahead of the audio. */
+    if (t.countIn) elapsed -= 4;
     if (elapsed < 0) elapsed = 0;
     var loopIdx = Math.floor(elapsed / totalBeats);
     var beatInLoop = elapsed - loopIdx * totalBeats;

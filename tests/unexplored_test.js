@@ -456,6 +456,149 @@ async function partD() {
   check('D: count-in off -> immediate start', noCi.length > 0 && (noCi[0].time - t2) < 0.15,
     noCi.length ? 'offset=' + (noCi[0].time - t2).toFixed(3) : 'no events');
 
+  /* --- multi-bar loops must play EVERY bar of loop 0; onLoop(1) must not fire
+   * prematurely; the cycle banner must stay synchronized. The old scheme
+   * reused loop 0's first bar as the count-in and derived countOffset from
+   * _loopIndex, which flipped 0->1 one bar early in multi-bar loops (the
+   * offset then dropped and loop 0's final bar was silently skipped) and
+   * fired onLoop(1) right after the count-in bar in 1-bar loops. --- */
+
+  /* D-6: 2-bar scale loop with count-in — differential oracle: EVERY guitar
+   * event of getEvents(0) must be scheduled before onLoop(1) fires. */
+  {
+    const { w, d, errors } = await boot(null);
+    const tr = () => w.SA.Audio.transport;
+    setCb(w, d, 'metroCb', false);
+    setCb(w, d, 'countCb', true);
+    d.getElementById('playBtn').click();
+    const t0 = w.__ctx.currentTime;
+    const barSec = 4 * 60 / tr().bpm;
+    check('D-6: default scale loop is multi-bar', tr().loopBeats === 8,
+      'loopBeats=' + tr().loopBeats);
+    const loop0 = tr().getEvents(0).filter(e => e.chan === 'guitar');
+    check('D-6: loop 0 has 9 guitar events', loop0.length === 9, 'n=' + loop0.length);
+    /* Wrap the app's callbacks: record guitar onSteps and onLoop firings. */
+    const origOnStep = tr().onStep;
+    const origOnLoop = tr().onLoop;
+    const gStepBeats = [];
+    let onLoop1Info = null;
+    tr().onStep = function (info) {
+      if (info.chan === 'guitar') gStepBeats.push(info.beat);
+      return origOnStep.apply(this, arguments);
+    };
+    tr().onLoop = function (idx) {
+      if (idx === 1 && !onLoop1Info) {
+        onLoop1Info = { beats: gStepBeats.slice(), stepIndex: tr()._stepIndex };
+      }
+      return origOnLoop.apply(this, arguments);
+    };
+    /* count-in bar + full 2-bar loop 0 + margin */
+    await pump(w, barSec + 2 * barSec + 0.5);
+    check('D-6: onLoop(1) fired after count-in + full loop 0', !!onLoop1Info,
+      'onLoop1Info=' + JSON.stringify(onLoop1Info));
+    /* Differential oracle: the set of loop-0 beat positions seen at onLoop(1)
+     * must equal the beat positions derived from getEvents(0). Raw events
+     * carry .step; scheduleStep() reports beatPos = floor(step/sub) +
+     * (step % sub)/(sub * beatDur) (the swingStepTime(..., 1, ...).t / bd
+     * formula, swing off). The old code's early _loopIndex flip skipped
+     * loop 0's final bar (8 of 9). */
+    const bd = 60 / tr().bpm;
+    const sub = tr().subdivision;
+    const wantBeats = loop0
+      .map(e => Math.floor(e.step / sub) + ((e.step % sub) / sub) / bd)
+      .sort((a, b) => a - b);
+    const gotBeats = (onLoop1Info ? onLoop1Info.beats : []).slice().sort((a, b) => a - b);
+    let oracleOk = gotBeats.length === wantBeats.length;
+    for (let i = 0; oracleOk && i < gotBeats.length; i++) {
+      if (Math.abs(gotBeats[i] - wantBeats[i]) > 1e-9) oracleOk = false;
+    }
+    check('D-6: every loop-0 guitar event scheduled before onLoop(1) (8/9 bug)',
+      oracleOk, 'got=' + JSON.stringify(gotBeats) +
+      ' want=' + JSON.stringify(wantBeats));
+    check('D-6: no guitar onsets during the count-in bar',
+      w.__events.every(e => e.time >= t0 + 0.06 + barSec - 0.05),
+      'first=' + (w.__events.length ? w.__events[0].time.toFixed(3) : 'none'));
+    d.getElementById('playBtn').click();
+    check('D-6: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+
+  /* D-7: 1-bar loop + Speed Trainer — BPM must NOT bump at the end of the
+   * count-in bar (old bug: onLoop(1) fired there); it MUST bump after one
+   * full musical loop. */
+  {
+    /* Deterministic 1-bar loop: custom 3-note pattern (seqLen 3 < 8 steps),
+     * seeded via localStorage so the app restores it through the normal
+     * sanitization path. */
+    const cp = [
+      { string: 0, fret: 3, midi: 55 },
+      { string: 1, fret: 0, midi: 52 },
+      { string: 2, fret: 0, midi: 47 }
+    ];
+    const { w, d, errors } = await boot(null, JSON.stringify({ customPatternScales: cp }));
+    const st = () => w.SA.App.getState();
+    const tr = () => w.SA.Audio.transport;
+    setCb(w, d, 'metroCb', false);
+    setCb(w, d, 'countCb', true);
+    setCb(w, d, 'speedCb', true);
+    setSel(w, d, 'speedStepSel', '5');
+    setSel(w, d, 'speedEverySel', '1');
+    d.getElementById('playBtn').click();
+    check('D-7: 1-bar loop armed', tr().loopBeats === 4, 'loopBeats=' + tr().loopBeats);
+    const barSec = 4 * 60 / tr().bpm;
+    await pump(w, barSec + 0.3);       /* count-in bar only */
+    check('D-7: no BPM bump at end of count-in bar', st().bpm === 100, 'bpm=' + st().bpm);
+    await pump(w, barSec + 0.3);       /* one full musical loop */
+    check('D-7: BPM bumps after 1 full musical loop (100->105)', st().bpm === 105,
+      'bpm=' + st().bpm);
+    d.getElementById('playBtn').click();
+    check('D-7: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+
+  /* D-8: cycle tab with count-in — the banner must show chord 0 (not chord 1)
+   * right after the count-in bar, chord 7 must play before loop 1 begins,
+   * and the progress bar must stay at 0% during the count-in. */
+  {
+    const { w, d, errors } = await boot(null);
+    const st = () => w.SA.App.getState();
+    const tr = () => w.SA.Audio.transport;
+    setCb(w, d, 'metroCb', false);
+    setCb(w, d, 'countCb', true);
+    d.querySelector('[data-tab="cycle"]').click();
+    await wait(60);
+    setSel(w, d, 'cycleBarsSel', '1');   /* chordSpan = 4 beats, loop = 28 beats */
+    d.getElementById('playBtn').click();
+    const t0 = w.__ctx.currentTime;
+    const beatSec = 60 / tr().bpm;
+    check('D-8: cycle loop is 28 beats', tr().loopBeats === 28, 'loopBeats=' + tr().loopBeats);
+    const chips = Array.prototype.map.call(
+      d.querySelectorAll('#progressionStrip .prog-chip'), c => c.firstChild.textContent);
+    const nowTxt = () => d.querySelector('#nowChord .banner-chord').textContent;
+    const progressPct = () => parseFloat(d.getElementById('beatProgress').style.width) || 0;
+    /* mid-count-in: progress stays 0%, chord 0 queued */
+    await pump(w, 2.0);
+    await wait(120);
+    check('D-8: progress bar at 0% during count-in', progressPct() === 0,
+      'pct=' + progressPct());
+    check('D-8: NOW PLAYING = chord 0 during count-in (not chord 1)',
+      nowTxt() === chips[0], 'now=' + nowTxt() + ' chips[0]=' + chips[0]);
+    /* just past the count-in bar: chord 0 must be showing */
+    await pump(w, 0.9);
+    await wait(120);
+    check('D-8: NOW PLAYING = chord 0 right after count-in (not chord 1)',
+      nowTxt() === chips[0], 'now=' + nowTxt() + ' chips[0]=' + chips[0]);
+    /* through chord 7 (beats 24-28 of loop 0) but before loop 1 */
+    await pump(w, 15.1);
+    await wait(120);
+    check('D-8: chord 7 reached before loop 1', nowTxt() === chips[6],
+      'now=' + nowTxt() + ' chips[6]=' + chips[6] + ' loopIdx=' + tr()._loopIndex);
+    check('D-8: still loop 0 at chord 7', tr()._loopIndex === 0, 'loopIdx=' + tr()._loopIndex);
+    d.getElementById('playBtn').click();
+    check('D-8: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+
   d.getElementById('playBtn').click();
   check('D: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
   w.close();

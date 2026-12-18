@@ -731,9 +731,16 @@ window.SA = window.SA || {};
     var t = A.transport;
     if (!t.running || !t._startTime) return 0;
     var ctx = A.ensureContext();
-    var elapsed = ctx.currentTime - t._startTime;
     var bd = 60 / t.bpm;
+    var elapsed = ctx.currentTime - t._startTime;
+    /* Count-in: the first 4 beats are the metronome-only count-in bar and
+     * musical beat 0 starts 4 beats after _startTime. Subtract it and clamp
+     * to 0 so the position — and every chord index derived from it — stays
+     * at chord 0 / loop 0 until the music actually starts, instead of
+     * running a full bar ahead of the audio. */
+    if (t.countIn) elapsed -= 4 * bd;
     var beat = elapsed / bd;
+    if (beat < 0) beat = 0;
     var total = t.loopBeats;
     return ((beat % total) + total) % total;
   }
@@ -1413,6 +1420,11 @@ window.SA = window.SA || {};
       var bd = 60 / A.transport.bpm;
       var totalBeats = Math.max(1, computeLoopBeats());
       var elapsed = (ctx.currentTime - A.transport._startTime) / bd;
+      /* Count-in: subtract the 4-beat count-in bar and clamp to 0 — the
+       * same fix as updateCycleBannerLive()/transportBeatPosition() — so
+       * this static path agrees with the audio instead of running a bar
+       * ahead of it. */
+      if (A.transport.countIn) elapsed -= 4;
       if (elapsed < 0) elapsed = 0;
       var loopIdx = Math.floor(elapsed / totalBeats);
       loopIndex = loopIdx;
@@ -1468,6 +1480,11 @@ window.SA = window.SA || {};
     var bd = 60 / t.bpm;
     var totalBeats = Math.max(1, t.loopBeats || 4);
     var elapsed = (ctx.currentTime - t._startTime) / bd;
+    /* Count-in: subtract the 4-beat count-in bar (musical beat 0 starts 4
+     * beats after _startTime) and clamp to 0, so the progress bar sits at
+     * 0% and chord 0 stays queued until the music actually starts — instead
+     * of running a full bar ahead of the audio. */
+    if (t.countIn) elapsed -= 4;
     if (elapsed < 0) elapsed = 0;
     var loopIdx = Math.floor(elapsed / totalBeats);
     var beatInLoop = elapsed - loopIdx * totalBeats;
