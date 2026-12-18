@@ -219,6 +219,11 @@ main { padding: 16px; max-width: 1280px; margin: 0 auto; }
 /* shape / position selector row (shape dropdown + fret-span dropdown) */
 .shape-row { display: flex; gap: 8px; align-items: center; }
 .shape-row select { min-width: 0; }
+/* custom-pattern editor hint line under the shape controls */
+.custom-hint {
+  font-size: 0.75rem; color: var(--accent2); line-height: 1.35;
+  min-height: 1em; margin-top: 2px;
+}
 
 /* ---------- info strip ---------- */
 
@@ -259,6 +264,10 @@ main { padding: 16px; max-width: 1280px; margin: 0 auto; }
 /* scale tone outside the active CAGED shape — faded so the shape stands out */
 .fb-note.offshape { opacity: 0.3; }
 .fb-note.offshape .fb-dot { stroke: #2c241d; }
+/* custom-pattern editor: user-picked notes get a persistent accent ring */
+.fb-note.sel .fb-dot { stroke: var(--accent); stroke-width: 3; }
+.fb-note.sel .fb-halo { stroke: var(--accent); }
+.fb-note.sel .fb-notelabel { fill: #fff; }
 .fb-note.lit .fb-dot {
   filter: drop-shadow(0 0 6px #ffd166);
   transform: scale(1.25);
@@ -461,8 +470,8 @@ footer {
   </footer>
 
 <script>
-window.SA_VERSION = "1.3.1";
-window.SA_BUILDDATE = "2026-12-18 03:28";
+window.SA_VERSION = "1.4.0";
+window.SA_BUILDDATE = "2026-12-18 07:39";
 </script>
 <script>
 /* ============================================================
@@ -1077,7 +1086,7 @@ window.SA = window.SA || {};
    * working. */
   function cagedSpans() { return [CAGED_BOX_WIDTH]; }
 
-  function scaleShapes(tuningId, rootPc, semis, span) {
+  function scaleShapes(tuningId, rootPc, semis, span, belowRoot) {
     var t = TUNINGS[tuningId] || TUNINGS.standard;
     if (t === TUNINGS.bass) return [];            /* shapes are a guitar concept */
     var maxFret = FRETS_GUITAR;
@@ -1124,14 +1133,17 @@ window.SA = window.SA || {};
       var complete = needPcs.every(function (pc) { return covered[pc]; });
       if (!complete) continue;
 
-      /* Build the playable run: scale tones in the window at or above the
-       * root's pitch, so the root is the lowest note of the run. */
+      /* Build the playable run. By default: scale tones in the window at or
+       * above the root's pitch, so the root is the lowest note of the run.
+       * With `belowRoot` on, EVERY scale tone in the window is included (the
+       * tones underneath the root on the lower strings too), ordered as a
+       * plain ascending run. */
       for (var s3 = 0; s3 < t.pcs.length; s3++) {
         for (var f3 = lo; f3 <= hi; f3++) {
           var pc = (t.pcs[s3] + f3) % 12;
           if (!pcSet[pc]) continue;
           var midi = t.midis[s3] + f3;
-          if (midi < rootMidi) continue;
+          if (!belowRoot && midi < rootMidi) continue;
           positions.push({
             string: s3, fret: f3, pc: pc,
             midi: midi,
@@ -1146,20 +1158,29 @@ window.SA = window.SA || {};
        * never dropped, so a duplicate of the root pitch elsewhere is skipped. */
       var kept = [];
       var seenPitch = {};
-      var anchorPos = null;
-      positions.forEach(function (p) {
-        if (!anchorPos && p.string === anchorString && p.fret === R) anchorPos = p;
-      });
-      if (anchorPos) {
-        seenPitch[anchorPos.midi] = true;
-        kept.push(anchorPos);
+      if (belowRoot) {
+        /* plain ascending run — the lowest window tone leads, root not forced */
+        positions.forEach(function (p) {
+          if (seenPitch[p.midi]) return;
+          seenPitch[p.midi] = true;
+          kept.push(p);
+        });
+      } else {
+        var anchorPos = null;
+        positions.forEach(function (p) {
+          if (!anchorPos && p.string === anchorString && p.fret === R) anchorPos = p;
+        });
+        if (anchorPos) {
+          seenPitch[anchorPos.midi] = true;
+          kept.push(anchorPos);
+        }
+        positions.forEach(function (p) {
+          if (p === anchorPos) return;
+          if (seenPitch[p.midi]) return;
+          seenPitch[p.midi] = true;
+          kept.push(p);
+        });
       }
-      positions.forEach(function (p) {
-        if (p === anchorPos) return;
-        if (seenPitch[p.midi]) return;
-        seenPitch[p.midi] = true;
-        kept.push(p);
-      });
       positions = kept;
 
       var an = STRING_NAMES[anchorString] + (R === 0 ? ' (open)' : ' fret ' + R);
@@ -1948,12 +1969,26 @@ window.SA = window.SA || {};
   var droneNodes = null;   // { oscs, gain }
   var droneRootPc = 0;
   var droneVoicing = 'root';
+  var droneTone = 'saw';
   var droneOn = false;
 
   var DRONE_INTERVALS = {
     root:  [0],
     power: [0, 7],
     pad:   [0, 7, 12, 16]   /* root, 5th, octave, major 3rd an octave up */
+  };
+
+  /* Drone timbres. Each tone describes how to voice every note of the chosen
+   * voicing: base waveform + per-note gain + lowpass cutoff, optional detune
+   * spread (ensemble shimmer) and optional additive harmonics (drawbar organ).
+   * `hGains` parallels `harmonics` (multipliers of the note's base gain). */
+  var DRONE_TONES = {
+    saw:      { label: 'Sawtooth (bright)',   wave: 'sawtooth', gain: 0.16, lp: 1200, detune: 0 },
+    soft:     { label: 'Soft sine',           wave: 'sine',     gain: 0.26, lp: 2600, detune: 0 },
+    triangle: { label: 'Triangle (warm)',     wave: 'triangle', gain: 0.24, lp: 1800, detune: 0 },
+    organ:    { label: 'Drawbar organ',       wave: 'sine',     gain: 0.11, lp: 3400, detune: 0,
+                harmonics: [1, 2, 3, 4], hGains: [1, 0.55, 0.4, 0.28] },
+    strings:  { label: 'Strings (ensemble)',  wave: 'sawtooth', gain: 0.10, lp: 1500, detune: 7 }
   };
 
   function droneFreqs(rootPc) {
@@ -1966,6 +2001,7 @@ window.SA = window.SA || {};
   function startDrone() {
     if (!ctx) ensureContext();
     stopDroneNodes(true);
+    var tone = DRONE_TONES[droneTone] || DRONE_TONES.saw;
     var g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, ctx.currentTime);
     g.gain.linearRampToValueAtTime(1.0, ctx.currentTime + 0.6); /* smooth fade-in */
@@ -1973,20 +2009,30 @@ window.SA = window.SA || {};
      * Chain: oscs -> og -> lp -> g -> drone channel. Built once, up front —
      * no disconnect()/rewire step (that severed the signal and silenced it). */
     var lp = ctx.createBiquadFilter();
-    lp.type = 'lowpass'; lp.frequency.value = 1200;
+    lp.type = 'lowpass'; lp.frequency.value = tone.lp;
     lp.connect(g);
     g.connect(channels.drone);
-    var oscs = droneFreqs(droneRootPc).map(function (f, i) {
-      var o = ctx.createOscillator();
-      o.type = i === 0 ? 'sawtooth' : 'sine';
-      o.frequency.value = f;
-      var og = ctx.createGain();
-      og.gain.value = i === 0 ? 0.16 : 0.1;
-      /* gentle detune shimmer on the pad voicing */
-      if (droneVoicing === 'pad' && i > 0) o.detune.value = (i % 2 ? 5 : -5);
-      o.connect(og); og.connect(lp);
-      o.start();
-      return o;
+    var harmonics = tone.harmonics || [1];
+    var hGains = tone.hGains || null;
+    var oscs = [];
+    droneFreqs(droneRootPc).forEach(function (f, i) {
+      harmonics.forEach(function (mult, hi) {
+        var o = ctx.createOscillator();
+        o.type = tone.wave;
+        o.frequency.value = f * mult;
+        var og = ctx.createGain();
+        /* upper voicing notes sit a touch quieter than the root (as before);
+         * additive harmonics scale off the note's own gain */
+        var gain = tone.gain * (hGains ? hGains[hi] : 1) * (i > 0 ? 0.625 : 1);
+        og.gain.value = gain;
+        /* detune shimmer: ensemble spread on every voice, plus the old gentle
+         * alternate-sign detune on the pad voicing's upper notes */
+        if (tone.detune) o.detune.value = (hi % 2 ? 1 : -1) * tone.detune;
+        else if (droneVoicing === 'pad' && i > 0) o.detune.value = (i % 2 ? 5 : -5);
+        o.connect(og); og.connect(lp);
+        o.start();
+        oscs.push(o);
+      });
     });
     droneNodes = { oscs: oscs, gain: g };
   }
@@ -2009,8 +2055,9 @@ window.SA = window.SA || {};
     }, immediate ? 0 : 600);
   }
 
-  function setDrone(on, rootPc, voicing) {
+  function setDrone(on, rootPc, voicing, tone) {
     if (voicing !== undefined) droneVoicing = voicing;
+    if (tone !== undefined) droneTone = tone;
     if (rootPc !== undefined) droneRootPc = rootPc;
     droneOn = on;
     if (on) {
@@ -2020,12 +2067,24 @@ window.SA = window.SA || {};
     }
   }
 
+  /* Switch timbre live: rebuild the oscillator stack if the drone is sounding. */
+  function setDroneTone(tone) {
+    if (!DRONE_TONES[tone]) return;
+    droneTone = tone;
+    if (droneOn) startDrone();
+  }
+
   function refreshDroneRoot(rootPc) {
     droneRootPc = rootPc;
     if (droneOn && droneNodes && ctx) {
+      /* osc layout is note-major: osc j = note floor(j/H)'s harmonic j%H */
+      var tone = DRONE_TONES[droneTone] || DRONE_TONES.saw;
+      var harmonics = tone.harmonics || [1];
       var freqs = droneFreqs(rootPc);
-      droneNodes.oscs.forEach(function (o, i) {
-        if (freqs[i] !== undefined) o.frequency.setTargetAtTime(freqs[i], ctx.currentTime, 0.03);
+      droneNodes.oscs.forEach(function (o, j) {
+        var i = Math.floor(j / harmonics.length);
+        var hi = j % harmonics.length;
+        if (freqs[i] !== undefined) o.frequency.setTargetAtTime(freqs[i] * harmonics[hi], ctx.currentTime, 0.03);
       });
     }
   }
@@ -2120,6 +2179,56 @@ window.SA = window.SA || {};
      * later Play (or any reader) can never observe stale notes */
     transport._eventsForLoop = null;
     stopDroneNodes(false);
+  }
+
+  /* Re-anchor the free-running step clock to the beat grid after a GRID change
+   * (subdivision) while playing. The scheduler accumulates _nextStepTime with
+   * deltas derived from the CURRENT subdivision, but _stepIndex keeps counting
+   * from wherever it was. When the subdivision changes mid-run, the old grid's
+   * phase survives and the first new notes land off-grid — e.g. switching
+   * 16ths→8ths put notes a half-step (one old 16th) off the 8th grid. Re-phase
+   * snaps the clock to the next beat boundary beyond the scheduling lookahead
+   * (so already-queued notes never collide) and preserves the loop position,
+   * so every subsequent note lands squarely on the new grid. */
+  function rephase() {
+    if (!transport.running || !ctx) return;
+    var bd = beatDur();
+    var sub = transport.subdivision;
+    var loopBeats = transport.loopBeats;
+    if (!(bd > 0) || !(sub > 0) || !(loopBeats > 0)) return;
+    var now = ctx.currentTime;
+    var elapsedBeats = (now - transport._startTime) / bd;
+    var horizonBeats = SCHEDULE_AHEAD / bd;
+    var nextBeat = Math.ceil(elapsedBeats + horizonBeats + 1e-6);
+    /* Keep _loopIndex consistent with the new global step index: a loop spans
+     * loopBeats beats, and the global step at the top of beat `b` is sub*b. */
+    transport._loopIndex = Math.floor(nextBeat / loopBeats);
+    transport._stepIndex = sub * nextBeat;
+    transport._nextStepTime = transport._startTime + nextBeat * bd;
+    transport._eventsForLoop = null;
+  }
+
+  /* Change tempo WITHOUT breaking the beat clock. The scheduler accumulates
+   * _nextStepTime with deltas from the current beatDur(), but everything else
+   * (rephase(), transportBeatPosition(), the cycle banner) derives the beat
+   * position from (_startTime, bd). Simply swapping transport.bpm would make
+   * those readers jump by the tempo delta — and the NEXT re-phase would then
+   * snap the sequence to the wrong beat. So re-anchor _startTime at the moment
+   * of the change: the current beat position maps to the same instant under
+   * the new duration, and all readers stay continuous. Already-queued notes
+   * (≤ SCHEDULE_AHEAD ahead) keep their old times; the new tempo applies from
+   * the next step. */
+  function setTempo(bpm) {
+    if (!(bpm > 0)) return;
+    if (transport.running && ctx) {
+      var oldBd = beatDur();
+      var now = ctx.currentTime;
+      var curBeat = oldBd > 0 ? (now - transport._startTime) / oldBd : 0;
+      transport.bpm = bpm;
+      transport._startTime = now - curBeat * beatDur();
+    } else {
+      transport.bpm = bpm;
+    }
   }
 
   function schedulerTick() {
@@ -2256,6 +2365,7 @@ window.SA = window.SA || {};
     GUITAR_TONES: GUITAR_TONES,
     BASS_TONES: BASS_TONES,
     METRO_TONES: METRO_TONES,
+    DRONE_TONES: DRONE_TONES,
     ensureContext: ensureContext,
     applyMixer: applyMixer,
     getMixer: function () { return mixer; },
@@ -2269,9 +2379,12 @@ window.SA = window.SA || {};
     playBassNote: playBassNote,
     playMetroTick: playMetroTick,
     setDrone: setDrone,
+    setDroneTone: setDroneTone,
     refreshDroneRoot: refreshDroneRoot,
     start: start,
     stop: stop,
+    rephase: rephase,
+    setTempo: setTempo,
     isRunning: function () { return transport.running; },
     transport: transport,
     tap: tap,
@@ -2376,7 +2489,8 @@ window.SA = window.SA || {};
       active: null,                       /* {string, fret} currently sounding */
       hideOutside: false,
       tuningId: opts.tuningId || 'standard',
-      shapeCells: null                    /* {"string:fret": true} active CAGED shape */
+      shapeCells: null,                  /* {"string:fret": true} active CAGED shape */
+      selectedCells: null                /* {"string:fret": true} custom-pattern picks */
     };
     this.onFretClick = opts.onFretClick || function () {};
   }
@@ -2488,7 +2602,8 @@ window.SA = window.SA || {};
           var hit = el('rect', {
             x: cx - board.cellW / 2, y: cy - board.stringGap / 2,
             width: board.cellW, height: board.stringGap,
-            fill: 'transparent', cursor: 'pointer', class: 'fb-hit'
+            fill: 'transparent', cursor: 'pointer', class: 'fb-hit',
+            'data-string': string, 'data-fret': fret
           });
           hit.addEventListener('click', function () {
             board.onFretClick(string, fret, SA.Theory.midiForPosition(board.state.tuningId, string, fret));
@@ -2547,28 +2662,45 @@ window.SA = window.SA || {};
       var txt = g.querySelector('.fb-notelabel');
       var halo = g.querySelector('.fb-halo');
 
-      g.classList.remove('lit', 'dim', 'offshape');
+      g.classList.remove('lit', 'dim', 'offshape', 'sel');
       halo.setAttribute('opacity', 0);
 
-      if (!info) {
+      /* custom-pattern editor: notes the user picked get a persistent accent
+       * ring so the chosen loop stands out. Selected notes stay visible even
+       * when they are not a tone of the current scale/arpeggio (e.g. right
+       * after a theory change), so a pattern is never lost or hidden. */
+      var isSelected = !!(s.selectedCells && s.selectedCells[string + ':' + fret]);
+
+      if (!info && !isSelected) {
         g.setAttribute('display', 'none');
         continue;
       }
-      if (!inZone && s.hideOutside) {
+      if (!inZone && s.hideOutside && !isSelected) {
         g.setAttribute('display', 'none');
         continue;
       }
       g.removeAttribute('display');
-      if (!inZone) g.classList.add('dim');
+      if (!inZone && !isSelected) g.classList.add('dim');
 
       /* CAGED shape membership: scale tones outside the active shape get
        * dimmed and marked so the selected position stands out. */
       var inShape = !s.shapeCells || s.shapeCells[string + ':' + fret];
-      if (!inShape) g.classList.add('offshape');
+      if (!inShape && !isSelected) g.classList.add('offshape');
+
+      if (isSelected) {
+        g.classList.add('sel');
+        halo.setAttribute('opacity', 0.9);
+      }
 
       /* colour by interval category */
-      var label = (typeof info === 'string') ? info : intervalLabelForSemi(pc - s.rootPc);
-      var cat = intervalCategory(label);
+      var label, cat;
+      if (info) {
+        label = (typeof info === 'string') ? info : intervalLabelForSemi(pc - s.rootPc);
+        cat = intervalCategory(label);
+      } else {
+        label = '';              /* picked but not a current tone — neutral */
+        cat = 'passing';
+      }
       dot.setAttribute('fill', INTERVAL_COLORS[cat] || INTERVAL_COLORS.passing);
 
       /* text */
@@ -2593,7 +2725,8 @@ window.SA = window.SA || {};
     if (prev) {
       prev.classList.remove('lit');
       var h = prev.querySelector('.fb-halo');
-      if (h) h.setAttribute('opacity', 0);
+      /* keep a custom-pattern selection ring visible after the note stops */
+      if (h) h.setAttribute('opacity', prev.classList.contains('sel') ? 0.9 : 0);
     }
     if (pos) {
       var g = this.noteGroups[pos.string + ':' + pos.fret];
@@ -2712,6 +2845,11 @@ window.SA = window.SA || {};
     bassTone: 'finger',
     droneOn: false,
     droneVoicing: 'root',
+    droneTone: 'saw',            /* saw | soft | triangle | organ | strings */
+    belowRoot: false,            /* include scale tones BELOW the root (scales) */
+    patternEdit: false,          /* custom-pattern edit mode (scales/arpeggios) */
+    customPatternScales: null,   /* [{string,fret,midi}, …] user picks — Scales tab */
+    customPatternArps: null,     /* [{string,fret,midi}, …] user picks — Arpeggios tab */
     metroOn: true,
     metroTone: 'wood',
     metroFeel: 'all',
@@ -2821,9 +2959,11 @@ window.SA = window.SA || {};
   function computeShapes() {
     if (!shapesEnabled()) return [];
     if (state.tab === 'arpeggios') {
+      /* arpeggio runs already include every chord tone in the window (root and
+       * below), so `belowRoot` is a no-op here — passed for a uniform call. */
       return T.arpeggioShapes(state.tuning, rootPc(), currentSemis());
     }
-    return T.scaleShapes(state.tuning, rootPc(), currentSemis(), state.shapeSpan);
+    return T.scaleShapes(state.tuning, rootPc(), currentSemis(), state.shapeSpan, state.belowRoot);
   }
 
   /* Index of the shape currently selected (manual: state.shapeSel anchor;
@@ -2848,10 +2988,17 @@ window.SA = window.SA || {};
   }
 
   /* Returns array of positions [{string,fret,pc,midi}] for the active
-   * scale/arpeggio, ordered for smooth playing. When a shape is active the
-   * positions are exactly the shape's notes (root first); otherwise every
-   * tone inside the fret window. */
+   * scale/arpeggio, ordered for smooth playing. A finalized custom pattern
+   * wins over everything; otherwise a shape's notes (root first), or every
+   * tone inside the fret window when shapes are off. */
   function currentPositions() {
+    /* user-customized pattern (picked note-by-note on the fretboard) */
+    var cp = currentCustomPattern();
+    if (cp && cp.length) {
+      return cp.map(function (p) {
+        return { string: p.string, fret: p.fret, pc: p.midi % 12, midi: p.midi };
+      });
+    }
     var shapes = computeShapes();
     if (shapes.length) {
       return shapes[activeShapeIndex(shapes)].positions;
@@ -2860,6 +3007,117 @@ window.SA = window.SA || {};
     var pcs = {};
     currentSemis().forEach(function (s) { pcs[(r + s) % 12] = true; });
     return T.pickPositions(state.tuning, pcs, state.minFret, state.maxFret, true);
+  }
+
+  /* ---- custom-pattern editor -------------------------------------------
+   * The user toggles "Customize", clicks the exact notes they want to loop
+   * (each click picks/unpicks; picks get an accent ring), then hits Done.
+   * A non-empty custom pattern overrides the shape/full-neck positions in
+   * currentPositions(), so the loop plays exactly what was picked. Patterns
+   * are kept SEPARATE per tab (a scale pattern must not leak onto arpeggios). */
+
+  function customKey() { return state.tab === 'arpeggios' ? 'customPatternArps' : 'customPatternScales'; }
+  function currentCustomPattern() { return state[customKey()] || null; }
+
+  function selectedCellsMap() {
+    var m = {};
+    var cp = currentCustomPattern();
+    if (cp) cp.forEach(function (p) { m[p.string + ':' + p.fret] = true; });
+    return m;
+  }
+
+  function toggleCustomNote(string, fret, midi) {
+    var k = customKey();
+    if (!state[k]) state[k] = [];
+    var arr = state[k];
+    var idx = -1;
+    for (var i = 0; i < arr.length; i++) {
+      if (arr[i].string === string && arr[i].fret === fret) { idx = i; break; }
+    }
+    if (idx >= 0) arr.splice(idx, 1);                          /* unpick */
+    else arr.push({ string: string, fret: fret, midi: midi });
+    /* keep low→high so loop order is predictable */
+    arr.sort(function (a, b) { return a.midi - b.midi || a.string - b.string; });
+    saveSettings();
+    updateCustomUI();
+    refreshFretboards();
+  }
+
+  function startPatternEdit() {
+    state.patternEdit = true;
+    if (state.shapeMode !== 'off') { state.shapeMode = 'off'; syncShapeSelectors(); }
+    updateCustomUI();
+    refreshFretboards();
+  }
+
+  function finalizePatternEdit() {
+    state.patternEdit = false;
+    var k = customKey();
+    if (state[k] && !state[k].length) state[k] = null;
+    saveSettings();
+    updateCustomUI();
+    refreshFretboards();
+    refreshEvents();            /* loop now uses the finalized pattern */
+    if (A.transport.running) A.rephase();
+  }
+
+  function clearCustomPattern() {
+    state[customKey()] = null;
+    state.patternEdit = false;
+    saveSettings();
+    updateCustomUI();
+    refreshFretboards();
+    refreshEvents();            /* fall back to the shape / full neck */
+    if (A.transport.running) A.rephase();
+  }
+
+  /* Reflect edit-mode + custom-pattern state in the buttons and hint text. */
+  function updateCustomUI() {
+    var editing = state.patternEdit;
+    var cp = currentCustomPattern();
+    var hasPattern = !!(cp && cp.length);
+    ['customBtn', 'customBtn2'].forEach(function (id) {
+      var b = $(id);
+      if (!b) return;
+      b.classList.toggle('active', editing);
+      b.textContent = editing ? '✓ Done' : '✏️ Customize';
+    });
+    ['customClearBtn', 'customClearBtn2'].forEach(function (id) {
+      var b = $(id);
+      if (b) b.style.display = hasPattern ? '' : 'none';
+    });
+    ['shapeSel', 'shapeSel2'].forEach(function (id) {
+      var s = $(id);
+      /* shape picking is irrelevant while editing or with a custom pattern live */
+      if (s) s.disabled = !!(editing || hasPattern);
+    });
+    var hint = editing
+      ? 'Edit mode — click notes to pick them, then press ✓ Done.'
+      : (hasPattern
+        ? 'Custom pattern active (' + cp.length + ' notes) — press ✏️ to edit, or 🗑 Clear for shapes.'
+        : '');
+    ['customHint', 'customHint2'].forEach(function (id) {
+      var h = $(id);
+      if (h) h.textContent = hint;
+    });
+  }
+
+  /* Keep the two shape <select>s consistent when shapeMode changes elsewhere. */
+  function syncShapeSelectors() {
+    var shapes = computeShapes();
+    var idx = activeShapeIndex(shapes);
+    var val = (state.shapeMode === 'off') ? 'off'
+      : (state.shapeMode === 'auto') ? 'auto'
+      : String(idx >= 0 ? idx : 0);
+    ['shapeSel', 'shapeSel2'].forEach(function (id) {
+      var s = $(id);
+      if (s && !s.disabled) {
+        /* make sure the option exists before assigning */
+        var has = false;
+        for (var i = 0; i < s.options.length; i++) if (s.options[i].value === val) { has = true; break; }
+        if (has) s.value = val;
+      }
+    });
   }
 
   /* Sequence of positions for the current pattern. For the 'shape' pattern:
@@ -3248,6 +3506,8 @@ window.SA = window.SA || {};
     swingSel.addEventListener('change', function () {
       state.swingRatio = parseFloat(swingSel.value);
       A.transport.swingRatio = state.swingRatio;
+      /* same reasoning as toggleFeel: snap the groove onto the next beat */
+      if (A.transport.running) A.rephase();
       saveSettings();
     });
     swingWrap.appendChild(swingSel);
@@ -3264,7 +3524,10 @@ window.SA = window.SA || {};
     subSel.addEventListener('change', function () {
       state.subdivision = +subSel.value;
       A.transport.subdivision = state.subdivision;
-      if (A.transport.running) refreshEvents();
+      if (A.transport.running) {
+        refreshEvents();   /* loopBeats + event list for the NEW grid … */
+        A.rephase();       /* … then snap the step clock back onto it */
+      }
       saveSettings();
     });
     subWrap.appendChild(subSel);
@@ -3297,7 +3560,9 @@ window.SA = window.SA || {};
 
   function setBpm(v) {
     state.bpm = clampBpm(v);
-    A.transport.bpm = state.bpm;
+    /* setTempo re-anchors the beat clock when running, so the position
+     * readers (cycle banner, rephase) stay continuous across the change. */
+    A.setTempo(state.bpm);
     var inp = $('bpmInput'), sl = $('bpmSlider');
     if (inp) inp.value = String(state.bpm);
     if (sl) sl.value = String(state.bpm);
@@ -3307,6 +3572,10 @@ window.SA = window.SA || {};
   function toggleFeel() {
     state.swing = !state.swing;
     A.transport.swing = state.swing;
+    /* Swing moves the off-beat step placements. Snapping to the next beat
+     * (beyond the scheduling lookahead) lets the new groove start cleanly
+     * instead of landing one stumbled step on the old grid. */
+    if (A.transport.running) A.rephase();
     updateFeelButton();
     updateSwingVisibility();
     saveSettings();
@@ -3380,7 +3649,7 @@ window.SA = window.SA || {};
       }
       if (state.tab === 'cycle') updateCycleBannerLive();
     };
-    if (state.droneOn) A.setDrone(true, rootPc(), state.droneVoicing);
+    if (state.droneOn) A.setDrone(true, rootPc(), state.droneVoicing, state.droneTone);
     A.start();
     $('playBtn').textContent = '■ Stop';
     $('playBtn').classList.add('playing');
@@ -3416,8 +3685,16 @@ window.SA = window.SA || {};
   function refreshEvents() {
     /* force the running transport to rebuild its event list */
     if (A.transport.running) {
+      var prevLoopBeats = A.transport.loopBeats;
       A.transport.loopBeats = computeLoopBeats();
       A.transport._eventsForLoop = null;
+      /* The scheduler maps its global step counter onto the loop with
+       * stepsPerBar() = loopBeats * subdivision. Changing loopBeats on the
+       * fly (pattern / shape / clamp / key / tab / cycle-bars changes that
+       * alter the run length) silently re-maps that counter mid-loop: notes
+       * get skipped or repeated and _loopIndex drifts from the real position.
+       * Re-anchor the clock onto the new loop, same as a subdivision change. */
+      if (A.transport.loopBeats !== prevLoopBeats) A.rephase();
     }
   }
 
@@ -3471,9 +3748,12 @@ window.SA = window.SA || {};
 
   function switchTab(tab) {
     state.tab = tab;
+    /* leaving a tab exits any in-progress pattern edit (edit mode is per-tab) */
+    state.patternEdit = false;
     updateTabs();
     ensureBoardForTab(tab);
     refreshFretboards();
+    updateCustomUI();
     if (tab === 'cycle') updateCycleBanner(0);
     if (A.transport.running) refreshEvents();
     saveSettings();
@@ -3875,6 +4155,18 @@ window.SA = window.SA || {};
         saveSettings();
       });
       g.appendChild(voicingSel);
+
+      var toneSel = el('select', { id: 'droneToneSel' });
+      Object.keys(A.DRONE_TONES).forEach(function (k) {
+        toneSel.appendChild(el('option', { value: k, text: A.DRONE_TONES[k].label }));
+      });
+      toneSel.value = state.droneTone;
+      toneSel.addEventListener('change', function () {
+        state.droneTone = toneSel.value;
+        A.setDroneTone(state.droneTone);   /* rebuilds the stack if sounding */
+        saveSettings();
+      });
+      g.appendChild(toneSel);
     }));
 
     /* metronome */
@@ -3964,6 +4256,12 @@ window.SA = window.SA || {};
 
   function makeGuitarClickHandler() {
     return function (string, fret, midi) {
+      /* Custom-pattern edit mode: a click picks/unpicks the note instead of
+       * playing it, so the user can compose the exact loop they want. */
+      if (state.patternEdit) {
+        toggleCustomNote(string, fret, midi);
+        return;
+      }
       A.ensureContext();
       A.playGuitarNote(T.midiToFreq(midi), A.ensureContext().currentTime, 0.6, 0.9, state.guitarTone);
       var board = boardsByTab[state.tab];
@@ -4021,16 +4319,20 @@ window.SA = window.SA || {};
     var names = pcNameMap();
     var ids = tabBoardIds(state.tab);
     var board = boardsByTab[state.tab];
-    /* which cells belong to the active shape (for highlighting) */
+    /* which cells belong to the active shape (for highlighting). Suppressed
+     * while a custom pattern is live so only the picked notes stand out. */
     var shapeCells = null;
     var shapes = computeShapes();
-    if (shapes.length) {
+    if (shapes.length && !currentCustomPattern()) {
       var sh = shapes[activeShapeIndex(shapes)];
       if (sh) {
         shapeCells = {};
         sh.positions.forEach(function (p) { shapeCells[p.string + ':' + p.fret] = true; });
       }
     }
+    /* custom-pattern picks (scales/arpeggios tabs only) get an accent ring */
+    var selectedCells = (state.tab === 'scales' || state.tab === 'arpeggios')
+      ? selectedCellsMap() : null;
     if (board) {
       board.setState({
         activePcs: pcs,
@@ -4041,7 +4343,8 @@ window.SA = window.SA || {};
         maxFret: state.maxFret,
         hideOutside: state.hideOutside,
         tuningId: state.tuning,
-        shapeCells: shapeCells
+        shapeCells: shapeCells,
+        selectedCells: selectedCells
       });
     }
     if (bassBoard) {
@@ -4092,7 +4395,7 @@ window.SA = window.SA || {};
         }
         case 'd': case 'D': {
           state.droneOn = !state.droneOn;
-          A.setDrone(state.droneOn, rootPc(), state.droneVoicing);
+          A.setDrone(state.droneOn, rootPc(), state.droneVoicing, state.droneTone);
           var dcb = $('droneCb');
           if (dcb) dcb.checked = state.droneOn;
           saveSettings();
@@ -4146,6 +4449,31 @@ window.SA = window.SA || {};
     var shapeRow = el('div', { class: 'shape-row' });
     shapeRow.appendChild(el('select', { id: 'shapeSel' }));
     shapeBox.appendChild(shapeRow);
+    /* custom-pattern editor + "underneath the root" toggle */
+    var customRow = el('div', { class: 'shape-row' });
+    var customBtn = el('button', { id: 'customBtn', class: 'btn btn-sm', text: '✏️ Customize' });
+    customBtn.addEventListener('click', function () {
+      if (state.patternEdit) finalizePatternEdit(); else startPatternEdit();
+    });
+    customRow.appendChild(customBtn);
+    var customClearBtn = el('button', { id: 'customClearBtn', class: 'btn btn-sm', text: '🗑 Clear', style: 'display:none' });
+    customClearBtn.addEventListener('click', clearCustomPattern);
+    customRow.appendChild(customClearBtn);
+    shapeBox.appendChild(customRow);
+    var belowRootRow = el('label', { class: 'check' });
+    var belowRootCb = el('input', { type: 'checkbox', id: 'belowRootCb' });
+    belowRootCb.checked = !!state.belowRoot;
+    belowRootCb.addEventListener('change', function () {
+      state.belowRoot = belowRootCb.checked;
+      saveSettings();
+      refreshFretboards();
+      refreshEvents();                 /* run length may change */
+      if (A.transport.running) A.rephase();
+    });
+    belowRootRow.appendChild(belowRootCb);
+    belowRootRow.appendChild(el('span', { text: 'Include notes below the root' }));
+    shapeBox.appendChild(belowRootRow);
+    shapeBox.appendChild(el('div', { id: 'customHint', class: 'custom-hint' }));
     scalesTop.appendChild(shapeBox);
     var resetBox = el('div', { class: 'selector-box' });
     resetBox.appendChild(el('label', { text: 'Reset' }));
@@ -4179,6 +4507,19 @@ window.SA = window.SA || {};
     var shapeRow2 = el('div', { class: 'shape-row' });
     shapeRow2.appendChild(el('select', { id: 'shapeSel2' }));
     shapeBox2.appendChild(shapeRow2);
+    /* custom-pattern editor (arpeggio runs already include every chord tone,
+     * root and below, so there is no separate below-root toggle here) */
+    var customRow2 = el('div', { class: 'shape-row' });
+    var customBtn2 = el('button', { id: 'customBtn2', class: 'btn btn-sm', text: '✏️ Customize' });
+    customBtn2.addEventListener('click', function () {
+      if (state.patternEdit) finalizePatternEdit(); else startPatternEdit();
+    });
+    customRow2.appendChild(customBtn2);
+    var customClearBtn2 = el('button', { id: 'customClearBtn2', class: 'btn btn-sm', text: '🗑 Clear', style: 'display:none' });
+    customClearBtn2.addEventListener('click', clearCustomPattern);
+    customRow2.appendChild(customClearBtn2);
+    shapeBox2.appendChild(customRow2);
+    shapeBox2.appendChild(el('div', { id: 'customHint2', class: 'custom-hint' }));
     arpsTop.appendChild(shapeBox2);
     var resetBox2 = el('div', { class: 'selector-box' });
     resetBox2.appendChild(el('label', { text: 'Reset' }));
@@ -4307,6 +4648,11 @@ window.SA = window.SA || {};
     A.transport.metroFeel = state.metroFeel;
     A.transport.guitarTone = state.guitarTone;
     A.transport.bassTone = state.bassTone;
+
+    /* reflect any restored custom-pattern / below-root state in the UI */
+    updateCustomUI();
+    var brc = $('belowRootCb');
+    if (brc) brc.checked = !!state.belowRoot;
   }
 
   /* Reset everything — state, mixer, transport and UI — back to the factory

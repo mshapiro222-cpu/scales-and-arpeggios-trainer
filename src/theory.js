@@ -610,7 +610,7 @@ window.SA = window.SA || {};
    * working. */
   function cagedSpans() { return [CAGED_BOX_WIDTH]; }
 
-  function scaleShapes(tuningId, rootPc, semis, span) {
+  function scaleShapes(tuningId, rootPc, semis, span, belowRoot) {
     var t = TUNINGS[tuningId] || TUNINGS.standard;
     if (t === TUNINGS.bass) return [];            /* shapes are a guitar concept */
     var maxFret = FRETS_GUITAR;
@@ -657,14 +657,17 @@ window.SA = window.SA || {};
       var complete = needPcs.every(function (pc) { return covered[pc]; });
       if (!complete) continue;
 
-      /* Build the playable run: scale tones in the window at or above the
-       * root's pitch, so the root is the lowest note of the run. */
+      /* Build the playable run. By default: scale tones in the window at or
+       * above the root's pitch, so the root is the lowest note of the run.
+       * With `belowRoot` on, EVERY scale tone in the window is included (the
+       * tones underneath the root on the lower strings too), ordered as a
+       * plain ascending run. */
       for (var s3 = 0; s3 < t.pcs.length; s3++) {
         for (var f3 = lo; f3 <= hi; f3++) {
           var pc = (t.pcs[s3] + f3) % 12;
           if (!pcSet[pc]) continue;
           var midi = t.midis[s3] + f3;
-          if (midi < rootMidi) continue;
+          if (!belowRoot && midi < rootMidi) continue;
           positions.push({
             string: s3, fret: f3, pc: pc,
             midi: midi,
@@ -679,20 +682,29 @@ window.SA = window.SA || {};
        * never dropped, so a duplicate of the root pitch elsewhere is skipped. */
       var kept = [];
       var seenPitch = {};
-      var anchorPos = null;
-      positions.forEach(function (p) {
-        if (!anchorPos && p.string === anchorString && p.fret === R) anchorPos = p;
-      });
-      if (anchorPos) {
-        seenPitch[anchorPos.midi] = true;
-        kept.push(anchorPos);
+      if (belowRoot) {
+        /* plain ascending run — the lowest window tone leads, root not forced */
+        positions.forEach(function (p) {
+          if (seenPitch[p.midi]) return;
+          seenPitch[p.midi] = true;
+          kept.push(p);
+        });
+      } else {
+        var anchorPos = null;
+        positions.forEach(function (p) {
+          if (!anchorPos && p.string === anchorString && p.fret === R) anchorPos = p;
+        });
+        if (anchorPos) {
+          seenPitch[anchorPos.midi] = true;
+          kept.push(anchorPos);
+        }
+        positions.forEach(function (p) {
+          if (p === anchorPos) return;
+          if (seenPitch[p.midi]) return;
+          seenPitch[p.midi] = true;
+          kept.push(p);
+        });
       }
-      positions.forEach(function (p) {
-        if (p === anchorPos) return;
-        if (seenPitch[p.midi]) return;
-        seenPitch[p.midi] = true;
-        kept.push(p);
-      });
       positions = kept;
 
       var an = STRING_NAMES[anchorString] + (R === 0 ? ' (open)' : ' fret ' + R);

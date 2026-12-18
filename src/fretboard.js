@@ -93,7 +93,8 @@ window.SA = window.SA || {};
       active: null,                       /* {string, fret} currently sounding */
       hideOutside: false,
       tuningId: opts.tuningId || 'standard',
-      shapeCells: null                    /* {"string:fret": true} active CAGED shape */
+      shapeCells: null,                  /* {"string:fret": true} active CAGED shape */
+      selectedCells: null                /* {"string:fret": true} custom-pattern picks */
     };
     this.onFretClick = opts.onFretClick || function () {};
   }
@@ -205,7 +206,8 @@ window.SA = window.SA || {};
           var hit = el('rect', {
             x: cx - board.cellW / 2, y: cy - board.stringGap / 2,
             width: board.cellW, height: board.stringGap,
-            fill: 'transparent', cursor: 'pointer', class: 'fb-hit'
+            fill: 'transparent', cursor: 'pointer', class: 'fb-hit',
+            'data-string': string, 'data-fret': fret
           });
           hit.addEventListener('click', function () {
             board.onFretClick(string, fret, SA.Theory.midiForPosition(board.state.tuningId, string, fret));
@@ -264,28 +266,45 @@ window.SA = window.SA || {};
       var txt = g.querySelector('.fb-notelabel');
       var halo = g.querySelector('.fb-halo');
 
-      g.classList.remove('lit', 'dim', 'offshape');
+      g.classList.remove('lit', 'dim', 'offshape', 'sel');
       halo.setAttribute('opacity', 0);
 
-      if (!info) {
+      /* custom-pattern editor: notes the user picked get a persistent accent
+       * ring so the chosen loop stands out. Selected notes stay visible even
+       * when they are not a tone of the current scale/arpeggio (e.g. right
+       * after a theory change), so a pattern is never lost or hidden. */
+      var isSelected = !!(s.selectedCells && s.selectedCells[string + ':' + fret]);
+
+      if (!info && !isSelected) {
         g.setAttribute('display', 'none');
         continue;
       }
-      if (!inZone && s.hideOutside) {
+      if (!inZone && s.hideOutside && !isSelected) {
         g.setAttribute('display', 'none');
         continue;
       }
       g.removeAttribute('display');
-      if (!inZone) g.classList.add('dim');
+      if (!inZone && !isSelected) g.classList.add('dim');
 
       /* CAGED shape membership: scale tones outside the active shape get
        * dimmed and marked so the selected position stands out. */
       var inShape = !s.shapeCells || s.shapeCells[string + ':' + fret];
-      if (!inShape) g.classList.add('offshape');
+      if (!inShape && !isSelected) g.classList.add('offshape');
+
+      if (isSelected) {
+        g.classList.add('sel');
+        halo.setAttribute('opacity', 0.9);
+      }
 
       /* colour by interval category */
-      var label = (typeof info === 'string') ? info : intervalLabelForSemi(pc - s.rootPc);
-      var cat = intervalCategory(label);
+      var label, cat;
+      if (info) {
+        label = (typeof info === 'string') ? info : intervalLabelForSemi(pc - s.rootPc);
+        cat = intervalCategory(label);
+      } else {
+        label = '';              /* picked but not a current tone — neutral */
+        cat = 'passing';
+      }
       dot.setAttribute('fill', INTERVAL_COLORS[cat] || INTERVAL_COLORS.passing);
 
       /* text */
@@ -310,7 +329,8 @@ window.SA = window.SA || {};
     if (prev) {
       prev.classList.remove('lit');
       var h = prev.querySelector('.fb-halo');
-      if (h) h.setAttribute('opacity', 0);
+      /* keep a custom-pattern selection ring visible after the note stops */
+      if (h) h.setAttribute('opacity', prev.classList.contains('sel') ? 0.9 : 0);
     }
     if (pos) {
       var g = this.noteGroups[pos.string + ':' + pos.fret];

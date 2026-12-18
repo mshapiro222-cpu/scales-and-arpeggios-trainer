@@ -361,12 +361,26 @@ window.SA = window.SA || {};
   var droneNodes = null;   // { oscs, gain }
   var droneRootPc = 0;
   var droneVoicing = 'root';
+  var droneTone = 'saw';
   var droneOn = false;
 
   var DRONE_INTERVALS = {
     root:  [0],
     power: [0, 7],
     pad:   [0, 7, 12, 16]   /* root, 5th, octave, major 3rd an octave up */
+  };
+
+  /* Drone timbres. Each tone describes how to voice every note of the chosen
+   * voicing: base waveform + per-note gain + lowpass cutoff, optional detune
+   * spread (ensemble shimmer) and optional additive harmonics (drawbar organ).
+   * `hGains` parallels `harmonics` (multipliers of the note's base gain). */
+  var DRONE_TONES = {
+    saw:      { label: 'Sawtooth (bright)',   wave: 'sawtooth', gain: 0.16, lp: 1200, detune: 0 },
+    soft:     { label: 'Soft sine',           wave: 'sine',     gain: 0.26, lp: 2600, detune: 0 },
+    triangle: { label: 'Triangle (warm)',     wave: 'triangle', gain: 0.24, lp: 1800, detune: 0 },
+    organ:    { label: 'Drawbar organ',       wave: 'sine',     gain: 0.11, lp: 3400, detune: 0,
+                harmonics: [1, 2, 3, 4], hGains: [1, 0.55, 0.4, 0.28] },
+    strings:  { label: 'Strings (ensemble)',  wave: 'sawtooth', gain: 0.10, lp: 1500, detune: 7 }
   };
 
   function droneFreqs(rootPc) {
@@ -379,6 +393,7 @@ window.SA = window.SA || {};
   function startDrone() {
     if (!ctx) ensureContext();
     stopDroneNodes(true);
+    var tone = DRONE_TONES[droneTone] || DRONE_TONES.saw;
     var g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, ctx.currentTime);
     g.gain.linearRampToValueAtTime(1.0, ctx.currentTime + 0.6); /* smooth fade-in */
@@ -386,20 +401,30 @@ window.SA = window.SA || {};
      * Chain: oscs -> og -> lp -> g -> drone channel. Built once, up front —
      * no disconnect()/rewire step (that severed the signal and silenced it). */
     var lp = ctx.createBiquadFilter();
-    lp.type = 'lowpass'; lp.frequency.value = 1200;
+    lp.type = 'lowpass'; lp.frequency.value = tone.lp;
     lp.connect(g);
     g.connect(channels.drone);
-    var oscs = droneFreqs(droneRootPc).map(function (f, i) {
-      var o = ctx.createOscillator();
-      o.type = i === 0 ? 'sawtooth' : 'sine';
-      o.frequency.value = f;
-      var og = ctx.createGain();
-      og.gain.value = i === 0 ? 0.16 : 0.1;
-      /* gentle detune shimmer on the pad voicing */
-      if (droneVoicing === 'pad' && i > 0) o.detune.value = (i % 2 ? 5 : -5);
-      o.connect(og); og.connect(lp);
-      o.start();
-      return o;
+    var harmonics = tone.harmonics || [1];
+    var hGains = tone.hGains || null;
+    var oscs = [];
+    droneFreqs(droneRootPc).forEach(function (f, i) {
+      harmonics.forEach(function (mult, hi) {
+        var o = ctx.createOscillator();
+        o.type = tone.wave;
+        o.frequency.value = f * mult;
+        var og = ctx.createGain();
+        /* upper voicing notes sit a touch quieter than the root (as before);
+         * additive harmonics scale off the note's own gain */
+        var gain = tone.gain * (hGains ? hGains[hi] : 1) * (i > 0 ? 0.625 : 1);
+        og.gain.value = gain;
+        /* detune shimmer: ensemble spread on every voice, plus the old gentle
+         * alternate-sign detune on the pad voicing's upper notes */
+        if (tone.detune) o.detune.value = (hi % 2 ? 1 : -1) * tone.detune;
+        else if (droneVoicing === 'pad' && i > 0) o.detune.value = (i % 2 ? 5 : -5);
+        o.connect(og); og.connect(lp);
+        o.start();
+        oscs.push(o);
+      });
     });
     droneNodes = { oscs: oscs, gain: g };
   }
@@ -422,8 +447,9 @@ window.SA = window.SA || {};
     }, immediate ? 0 : 600);
   }
 
-  function setDrone(on, rootPc, voicing) {
+  function setDrone(on, rootPc, voicing, tone) {
     if (voicing !== undefined) droneVoicing = voicing;
+    if (tone !== undefined) droneTone = tone;
     if (rootPc !== undefined) droneRootPc = rootPc;
     droneOn = on;
     if (on) {
@@ -433,12 +459,24 @@ window.SA = window.SA || {};
     }
   }
 
+  /* Switch timbre live: rebuild the oscillator stack if the drone is sounding. */
+  function setDroneTone(tone) {
+    if (!DRONE_TONES[tone]) return;
+    droneTone = tone;
+    if (droneOn) startDrone();
+  }
+
   function refreshDroneRoot(rootPc) {
     droneRootPc = rootPc;
     if (droneOn && droneNodes && ctx) {
+      /* osc layout is note-major: osc j = note floor(j/H)'s harmonic j%H */
+      var tone = DRONE_TONES[droneTone] || DRONE_TONES.saw;
+      var harmonics = tone.harmonics || [1];
       var freqs = droneFreqs(rootPc);
-      droneNodes.oscs.forEach(function (o, i) {
-        if (freqs[i] !== undefined) o.frequency.setTargetAtTime(freqs[i], ctx.currentTime, 0.03);
+      droneNodes.oscs.forEach(function (o, j) {
+        var i = Math.floor(j / harmonics.length);
+        var hi = j % harmonics.length;
+        if (freqs[i] !== undefined) o.frequency.setTargetAtTime(freqs[i] * harmonics[hi], ctx.currentTime, 0.03);
       });
     }
   }
@@ -533,6 +571,56 @@ window.SA = window.SA || {};
      * later Play (or any reader) can never observe stale notes */
     transport._eventsForLoop = null;
     stopDroneNodes(false);
+  }
+
+  /* Re-anchor the free-running step clock to the beat grid after a GRID change
+   * (subdivision) while playing. The scheduler accumulates _nextStepTime with
+   * deltas derived from the CURRENT subdivision, but _stepIndex keeps counting
+   * from wherever it was. When the subdivision changes mid-run, the old grid's
+   * phase survives and the first new notes land off-grid — e.g. switching
+   * 16ths→8ths put notes a half-step (one old 16th) off the 8th grid. Re-phase
+   * snaps the clock to the next beat boundary beyond the scheduling lookahead
+   * (so already-queued notes never collide) and preserves the loop position,
+   * so every subsequent note lands squarely on the new grid. */
+  function rephase() {
+    if (!transport.running || !ctx) return;
+    var bd = beatDur();
+    var sub = transport.subdivision;
+    var loopBeats = transport.loopBeats;
+    if (!(bd > 0) || !(sub > 0) || !(loopBeats > 0)) return;
+    var now = ctx.currentTime;
+    var elapsedBeats = (now - transport._startTime) / bd;
+    var horizonBeats = SCHEDULE_AHEAD / bd;
+    var nextBeat = Math.ceil(elapsedBeats + horizonBeats + 1e-6);
+    /* Keep _loopIndex consistent with the new global step index: a loop spans
+     * loopBeats beats, and the global step at the top of beat `b` is sub*b. */
+    transport._loopIndex = Math.floor(nextBeat / loopBeats);
+    transport._stepIndex = sub * nextBeat;
+    transport._nextStepTime = transport._startTime + nextBeat * bd;
+    transport._eventsForLoop = null;
+  }
+
+  /* Change tempo WITHOUT breaking the beat clock. The scheduler accumulates
+   * _nextStepTime with deltas from the current beatDur(), but everything else
+   * (rephase(), transportBeatPosition(), the cycle banner) derives the beat
+   * position from (_startTime, bd). Simply swapping transport.bpm would make
+   * those readers jump by the tempo delta — and the NEXT re-phase would then
+   * snap the sequence to the wrong beat. So re-anchor _startTime at the moment
+   * of the change: the current beat position maps to the same instant under
+   * the new duration, and all readers stay continuous. Already-queued notes
+   * (≤ SCHEDULE_AHEAD ahead) keep their old times; the new tempo applies from
+   * the next step. */
+  function setTempo(bpm) {
+    if (!(bpm > 0)) return;
+    if (transport.running && ctx) {
+      var oldBd = beatDur();
+      var now = ctx.currentTime;
+      var curBeat = oldBd > 0 ? (now - transport._startTime) / oldBd : 0;
+      transport.bpm = bpm;
+      transport._startTime = now - curBeat * beatDur();
+    } else {
+      transport.bpm = bpm;
+    }
   }
 
   function schedulerTick() {
@@ -669,6 +757,7 @@ window.SA = window.SA || {};
     GUITAR_TONES: GUITAR_TONES,
     BASS_TONES: BASS_TONES,
     METRO_TONES: METRO_TONES,
+    DRONE_TONES: DRONE_TONES,
     ensureContext: ensureContext,
     applyMixer: applyMixer,
     getMixer: function () { return mixer; },
@@ -682,9 +771,12 @@ window.SA = window.SA || {};
     playBassNote: playBassNote,
     playMetroTick: playMetroTick,
     setDrone: setDrone,
+    setDroneTone: setDroneTone,
     refreshDroneRoot: refreshDroneRoot,
     start: start,
     stop: stop,
+    rephase: rephase,
+    setTempo: setTempo,
     isRunning: function () { return transport.running; },
     transport: transport,
     tap: tap,
