@@ -1119,6 +1119,70 @@ async function partM() {
   w.close();
 }
 
+/* -------------------------------------------------------------------------- */
+/* N — FRETBOARD AUDITION CLICKS (NORMAL MODE) + BASS BOARD CLICKS            */
+/* custom_pattern_test covers edit-mode clicks; the normal-mode path (click a */
+/* cell -> audition the note + .lit highlight + 220ms auto-clear) and the     */
+/* bass-board click handler are untested. Oracles: onset count in __events,   */
+/* .lit class presence/absence, highlight hand-off between two quick clicks.  */
+/* (The stub records osc frequency only at start(), so exact-pitch checking   */
+/* isn't available here — highlight + onset wiring is the regression surface.)*/
+/* -------------------------------------------------------------------------- */
+async function partN() {
+  console.log('\n=== (N) Fretboard audition clicks + bass board clicks ===');
+  const { w, d, errors } = await boot(null);
+  const st = () => w.SA.App.getState();
+  const tr = () => w.SA.Audio.transport;
+  const hitOf = (sel, s, f) =>
+    d.querySelector(sel + ' .fb-hit[data-string="' + s + '"][data-fret="' + f + '"]');
+  const noteOf = (sel, s, f) =>
+    d.querySelector(sel + ' .fb-note[data-string="' + s + '"][data-fret="' + f + '"]');
+  const click = elm => elm.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+
+  /* stopped transport: audition click plays + lights the note */
+  const n0 = w.__events.length;
+  click(hitOf('#guitarBoard', 0, 5));
+  check('N: audition click schedules a note', w.__events.length > n0,
+    'events=' + w.__events.length);
+  check('N: clicked note lit', noteOf('#guitarBoard', 0, 5).classList.contains('lit'));
+
+  /* highlight auto-clears after ~220ms (scheduleNoteClear — real-time timer,
+     so use wait(), not pump() which only advances the audio clock) */
+  await wait(300);
+  check('N: highlight auto-cleared', !noteOf('#guitarBoard', 0, 5).classList.contains('lit'));
+
+  /* quick second click hands the highlight over (previous .lit removed) */
+  click(hitOf('#guitarBoard', 0, 5));
+  click(hitOf('#guitarBoard', 2, 0));
+  check('N: second click moves highlight',
+    noteOf('#guitarBoard', 2, 0).classList.contains('lit') &&
+    !noteOf('#guitarBoard', 0, 5).classList.contains('lit'));
+  await pump(w, 0.4);
+
+  /* bass board: show it, then click a note */
+  d.getElementById('bassBoardBtn').click();
+  await pump(w, 0.1);
+  const n1 = w.__events.length;
+  click(hitOf('#bassBoard', 0, 3));
+  check('N: bass board click schedules a note', w.__events.length > n1,
+    'events=' + w.__events.length);
+  check('N: bass note lit', noteOf('#bassBoard', 0, 3).classList.contains('lit'));
+  await wait(300);
+  check('N: bass highlight auto-cleared', !noteOf('#bassBoard', 0, 3).classList.contains('lit'));
+
+  /* audition while the transport plays: still works, transport unaffected */
+  d.getElementById('playBtn').click();
+  await pump(w, 0.3);
+  const n2 = w.__events.length;
+  click(hitOf('#guitarBoard', 1, 2));
+  check('N: audition works while playing', w.__events.length > n2 && tr().running,
+    'events=' + w.__events.length);
+  await pump(w, 0.3);
+  check('N: no errors across audition clicks', errors.length === 0,
+    errors.slice(0, 2).join(' | '));
+  w.close();
+}
+
 /* ============================================================================ */
 (async function main() {
   console.log('Exploration suite — untested functionalities & corrupted settings');
@@ -1137,6 +1201,7 @@ async function partM() {
   if (run('K')) await partK();
   if (run('L')) await partL();
   if (run('M')) await partM();
+  if (run('N')) await partN();
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) {
     console.log('\nFAILURES:');
