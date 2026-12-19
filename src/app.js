@@ -70,7 +70,6 @@ window.SA = window.SA || {};
   var guitarBoard = null;
   var bassBoard = null;
   var boardsByTab = {};
-  var activeNoteTimer = null;
   var loopCount = 0;
 
   /* ================= persistence ================= */
@@ -1042,15 +1041,28 @@ window.SA = window.SA || {};
     }
     if (guitarBoard) guitarBoard.setActive(null);
     if (bassBoard) bassBoard.setActive(null);
+    clearBoardTimers();   /* v1.5.19: no highlight may outlive the transport */
     $('playBtn').textContent = '▶ Play';
     $('playBtn').classList.remove('playing');
   }
 
   function scheduleNoteClear(board) {
-    if (activeNoteTimer) clearTimeout(activeNoteTimer);
-    activeNoteTimer = setTimeout(function () {
+    /* v1.5.19: PER-BOARD timer. The old module-global activeNoteTimer meant
+     * guitar and bass highlights cancelled each other's clear timers — when
+     * both boards fired in the same tick, one board's dot stayed .lit
+     * permanently (its clear timer had been overwritten before it ran). */
+    if (!board) return;
+    if (board._clearTimer) clearTimeout(board._clearTimer);
+    board._clearTimer = setTimeout(function () {
+      board._clearTimer = null;
       if (board) board.setActive(null);
     }, 220);
+  }
+
+  function clearBoardTimers() {
+    [guitarBoard, bassBoard].forEach(function (b) {
+      if (b && b._clearTimer) { clearTimeout(b._clearTimer); b._clearTimer = null; }
+    });
   }
 
   function bassPositionToBoard(info) {
@@ -1865,9 +1877,13 @@ window.SA = window.SA || {};
   function bindShortcuts() {
     document.addEventListener('keydown', function (e) {
       var tag = (e.target.tagName || '').toLowerCase();
-      /* Inputs/selects own their keys; a focused BUTTON already fires its
-       * native click on space/enter, so shortcuts must not double-fire. */
-      if (tag === 'input' || tag === 'select' || tag === 'textarea' || tag === 'button') return;
+      /* Inputs/selects/textareas own their keys entirely. A focused BUTTON
+       * fires its native click on space/enter, so those two keys must not
+       * double-fire — but v1.5.19 blocks ONLY those there: S/M/D/B/G and the
+       * arrow shortcuts keep working after clicking Play/Tab/Swing/preset
+       * buttons (the old guard dropped every shortcut on any focused button). */
+      if (tag === 'input' || tag === 'select' || tag === 'textarea') return;
+      if (tag === 'button' && (e.key === ' ' || e.key === 'Enter')) return;
       /* Never hijack browser/system combos (Ctrl+S save, Ctrl+D bookmark…). */
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       switch (e.key) {
@@ -2179,7 +2195,7 @@ window.SA = window.SA || {};
     });
     A.resetMixer();
     loopCount = 0;
-    if (activeNoteTimer) { clearTimeout(activeNoteTimer); activeNoteTimer = null; }
+    clearBoardTimers();   /* v1.5.19: was the module-global activeNoteTimer */
     buildAllUI();
     saveSettings();
   }

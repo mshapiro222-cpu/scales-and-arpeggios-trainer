@@ -44,6 +44,13 @@
  *         a clean all-stop; rim/hat metronome noise read offsets stay below
  *         half the 1.0s buffer (deterministic via pinned Math.random);
  *         droneFreqs() falls back to the root voicing for garbage input.
+ * Part X  v1.5.19 fixes: a 60s scheduler clock jump no longer storms hundreds
+ *         of stale steps (catch-up guard rephases instead, BPM storm included);
+ *         playGuitarNote resumes a suspended context and a rejected resume()
+ *         stays unhandled-rejection-free; onStep beatPos runs 0, 0.5, 1, 1.5
+ *         (no / bd double-conversion); guitar + bass highlights clear
+ *         independently (per-board timers); S/M/ArrowUp shortcuts keep working
+ *         while a button is focused (only space/Enter reserved for it).
  *
  * Run via build.py or directly. Deterministic; exits non-zero on failure. */
 const fs = require('fs');
@@ -53,6 +60,17 @@ const { JSDOM, VirtualConsole } = require('jsdom');
 const htmlPath = process.env.HTML_PATH || path.join(__dirname, '..', 'Scales_and_Arpeggios.html');
 const html = fs.readFileSync(htmlPath, 'utf8');
 const LS_KEY = ['sa', 'studio', 'settings', 'v1'].join('_');
+
+/* Process-level unhandled-rejection recorder. Node 26 makes unhandled
+ * rejections FATAL by default — a leaked rejection inside a jsdom window
+ * (e.g. a bare ctx.resume() that rejects) would otherwise crash the whole
+ * suite before it can report. Record instead, so the owning part can fail
+ * cleanly. No other part produces rejections, so this changes nothing
+ * for green runs. */
+const procRejections = [];
+process.on('unhandledRejection', reason => {
+  procRejections.push(String((reason && reason.message) || reason));
+});
 
 let passed = 0, failed = 0;
 const failures = [];
@@ -520,13 +538,13 @@ async function partD() {
     /* Differential oracle: the set of loop-0 beat positions seen at onLoop(1)
      * must equal the beat positions derived from getEvents(0). Raw events
      * carry .step; scheduleStep() reports beatPos = floor(step/sub) +
-     * (step % sub)/(sub * beatDur) (the swingStepTime(..., 1, ...).t / bd
-     * formula, swing off). The old code's early _loopIndex flip skipped
-     * loop 0's final bar (8 of 9). */
-    const bd = 60 / tr().bpm;
+     * (step % sub)/sub — beat units (v1.5.19 removed the erroneous / bd that
+     * double-converted swingStepTime(..., 1, ...).t, which is already in
+     * beats). The old code's early _loopIndex flip skipped loop 0's final
+     * bar (8 of 9). */
     const sub = tr().subdivision;
     const wantBeats = loop0
-      .map(e => Math.floor(e.step / sub) + ((e.step % sub) / sub) / bd)
+      .map(e => Math.floor(e.step / sub) + (e.step % sub) / sub)
       .sort((a, b) => a - b);
     const gotBeats = (onLoop1Info ? onLoop1Info.beats : []).slice().sort((a, b) => a - b);
     let oracleOk = gotBeats.length === wantBeats.length;
@@ -2357,6 +2375,165 @@ async function partW() {
   }
 }
 
+/* ============================================================================
+ * PART X — v1.5.19: scheduler catch-up guard, WebAudio robustness,
+ * onStep beatPos units, per-board highlight timers, button-focus shortcuts
+ * ============================================================================ */
+async function partX() {
+  /* ---- X1: catch-up storm guard — a 60s clock jump must NOT schedule the
+   * stale backlog (tab sleep / timer throttling). Speed Trainer on
+   * (speedEvery 1) makes the old behavior doubly visible: the storm also
+   * fired onLoop dozens of times and ramped BPM. */
+  {
+    const { w, d, errors } = await boot({ bpm: 120, speedOn: true, speedEvery: 1 });
+    await wait(60);
+    d.getElementById('playBtn').click();
+    await pump(w, 0.5);
+    const oscsBefore = w.__oscs.length;
+    const bpmBefore = w.SA.App.getState().bpm;
+    w.__ctx.currentTime += 60;               /* simulate tab sleep */
+    await wait(200);                          /* several 25ms scheduler ticks */
+    const stormOscs = w.__oscs.length - oscsBefore;
+    check('X1: 60s clock jump creates < 20 oscillators (no catch-up storm)',
+      stormOscs < 20, 'new oscs=' + stormOscs);
+    check('X1: BPM did not slam (Speed Trainer onLoop storm prevented)',
+      w.SA.App.getState().bpm === bpmBefore,
+      bpmBefore + ' -> ' + w.SA.App.getState().bpm);
+    check('X1: transport still running after the guard rephased',
+      w.SA.Audio.transport.running === true, String(w.SA.Audio.transport.running));
+    check('X1: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+
+  /* ---- X2: suspended context — playGuitarNote must resume it, and a
+   * rejected resume() must never surface as an unhandled rejection. */
+  {
+    const { w, d, errors } = await boot(null);
+    await wait(60);
+    const A = w.SA.Audio;
+    const ctx = A.ensureContext();
+    check('X2: ensureContext created a context', !!ctx, '');
+    ctx.state = 'suspended';
+    let resumes = 0;
+    ctx.resume = function () { resumes++; return Promise.resolve(); };
+    A.playGuitarNote(440, ctx.currentTime, 0.3, 0.8, 'clean');
+    check('X2: playGuitarNote resumes a suspended context',
+      resumes >= 1, 'resumes=' + resumes);
+    /* rejected resume(): zero unhandled rejections allowed. Call
+     * ensureContext() directly — the resumed-suspended path that owns the
+     * p.catch() swallow (the reverted code's bare ctx.resume() would leak). */
+    ctx.resume = function () { return Promise.reject(new Error('autoplay blocked')); };
+    const rejBefore = procRejections.length;
+    A.ensureContext();
+    A.playGuitarNote(440, ctx.currentTime, 0.3, 0.8, 'clean');
+    A.playBassNote(110, ctx.currentTime, 0.3, 0.8, 'round');
+    A.playMetroTick(ctx.currentTime, true, 'wood', 'all');
+    await wait(80);
+    const newRejs = procRejections.slice(rejBefore);
+    check('X2: rejected resume() produces zero unhandled rejections',
+      errors.length === 0 && newRejs.length === 0,
+      'window=' + errors.slice(0, 2).join(' | ') + ' process=' + newRejs.slice(0, 2).join(' | '));
+    w.close();
+  }
+
+  /* ---- X3: onStep beatPos units — at 120 BPM in 8ths the reported beats
+   * must advance 0, 0.5, 1, 1.5, ... (swingStepTime(..., 1, ...).t is
+   * already in beats; the old extra / bd double-converted it). */
+  {
+    const { w, d, errors } = await boot({ bpm: 120 });
+    await wait(60);
+    const beats = [];
+    d.getElementById('playBtn').click();
+    await wait(40);
+    const origStep = w.SA.Audio.transport.onStep;   /* app handler, set by startPlayback */
+    w.SA.Audio.transport.onStep = function (info) {
+      beats.push(info.beat);
+      if (origStep) origStep(info);
+    };
+    await pump(w, 2.5);
+    const isHalf = b => Math.abs(b * 2 - Math.round(b * 2)) < 1e-9;   /* multiple of 0.5 */
+    const hasOffbeat = beats.some(b => Math.abs((b * 2) % 2 - 1) < 1e-9); /* x.5 present */
+    let dupes = 0;
+    for (let i = 1; i < beats.length; i++) if (beats[i] === beats[i - 1]) dupes++;
+    check('X3: onStep fired at least 4 events', beats.length >= 4, 'n=' + beats.length);
+    check('X3: every beatPos is a multiple of 0.5 (8th-note grid)',
+      beats.length > 0 && beats.every(isHalf), beats.slice(0, 8).join(','));
+    check('X3: off-beat (x.5) positions appear — not the old 0,1,1,2,2 integers',
+      hasOffbeat, beats.slice(0, 8).join(','));
+    check('X3: no repeated beatPos (old / bd bug duplicated every beat)',
+      dupes === 0, 'dupes=' + dupes + ' [' + beats.slice(0, 8).join(',') + ']');
+    check('X3: beatPos stays in real-beat units (< 6 within 2.5s @ 120 BPM)',
+      beats.length > 0 && beats[beats.length - 1] < 6,
+      'last=' + (beats[beats.length - 1]));
+    check('X3: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+
+  /* ---- X4: simultaneous guitar + bass highlights — both boards must clear
+   * their .lit dots (per-board timers; the shared global timer let one
+   * board's clear cancel the other's, leaving a dot stuck .lit). */
+  {
+    const { w, d, errors } = await boot({ showBassBoard: true, bassOn: true });
+    await wait(60);
+    d.getElementById('playBtn').click();     /* wires transport.onStep */
+    await wait(40);
+    w.SA.Audio.stop();                        /* halt the scheduler; keep onStep */
+    const A = w.SA.Audio;
+    A.transport.onStep({ chan: 'guitar', string: 0, fret: 0, midi: 40, time: 0 });
+    A.transport.onStep({ chan: 'bass', string: 0, fret: 0, midi: 28, time: 0 });
+    const litBefore = {
+      g: d.querySelectorAll('#guitarBoard .fb-note.lit').length,
+      b: d.querySelectorAll('#bassBoard .fb-note.lit').length
+    };
+    check('X4: both boards lit before the clear window',
+      litBefore.g === 1 && litBefore.b === 1, JSON.stringify(litBefore));
+    await wait(300);                          /* > 220ms clear timer */
+    const litAfter = {
+      g: d.querySelectorAll('#guitarBoard .fb-note.lit').length,
+      b: d.querySelectorAll('#bassBoard .fb-note.lit').length
+    };
+    check('X4: BOTH boards cleared .lit after 300ms',
+      litAfter.g === 0 && litAfter.b === 0, JSON.stringify(litAfter));
+    check('X4: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+
+  /* ---- X5: button-focus shortcuts — after clicking a button, S/M/ArrowUp
+   * still work; only ' ' and 'Enter' are reserved for the native click. */
+  {
+    const { w, d, errors } = await boot(null);
+    await wait(60);
+    const playBtn = d.getElementById('playBtn');
+    playBtn.focus();
+    const key = k => playBtn.dispatchEvent(
+      new w.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+    const st = () => w.SA.App.getState();
+
+    const swing0 = st().swing;
+    key('s');
+    check('X5: "s" toggles swing while #playBtn is focused',
+      st().swing === !swing0, swing0 + ' -> ' + st().swing);
+
+    const metro0 = st().metroOn;
+    key('m');
+    check('X5: "m" toggles the metronome while a button is focused',
+      st().metroOn === !metro0, metro0 + ' -> ' + st().metroOn);
+
+    const bpm0 = st().bpm;
+    key('ArrowUp');
+    check('X5: ArrowUp raises BPM while a button is focused',
+      st().bpm === bpm0 + 5, bpm0 + ' -> ' + st().bpm);
+
+    key(' ');
+    check('X5: space is IGNORED by the shortcut handler on a focused button ' +
+      '(native click owns it — no double-fire)',
+      w.SA.Audio.transport.running === false, String(w.SA.Audio.transport.running));
+
+    check('X5: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+}
+
 /* ============================================================================ */
 (async function main() {
   console.log('Exploration suite — untested functionalities & corrupted settings');
@@ -2385,6 +2562,7 @@ async function partW() {
   if (run('U')) await partU();
   if (run('V')) await partV();
   if (run('W')) await partW();
+  if (run('X')) await partX();
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) {
     console.log('\nFAILURES:');

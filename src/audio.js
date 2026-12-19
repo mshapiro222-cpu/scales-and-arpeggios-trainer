@@ -45,20 +45,33 @@ window.SA = window.SA || {};
   function ensureContext() {
     if (!ctx) {
       var AC = window.AudioContext || window.webkitAudioContext;
-      ctx = new AC();
-      master = ctx.createGain();
-      master.gain.value = mixer.master.muted ? 0 : mixer.master.vol;
-      master.connect(ctx.destination);
-      CHANNELS.forEach(function (name) {
-        if (name === 'master') return;
-        var g = ctx.createGain();
-        g.gain.value = mixer[name].muted ? 0 : mixer[name].vol;
-        g.connect(master);
-        channels[name] = g;
-      });
-      noiseBuffer = makeNoiseBuffer();
+      /* v1.5.19: never throw when WebAudio is unavailable — return null and
+       * let callers degrade silently (the app already guards on truthiness). */
+      if (!AC) return null;
+      try {
+        ctx = new AC();
+        master = ctx.createGain();
+        master.gain.value = mixer.master.muted ? 0 : mixer.master.vol;
+        master.connect(ctx.destination);
+        CHANNELS.forEach(function (name) {
+          if (name === 'master') return;
+          var g = ctx.createGain();
+          g.gain.value = mixer[name].muted ? 0 : mixer[name].vol;
+          g.connect(master);
+          channels[name] = g;
+        });
+        noiseBuffer = makeNoiseBuffer();
+      } catch (e) {
+        ctx = null;
+        return null;
+      }
     }
-    if (ctx.state === 'suspended') ctx.resume();
+    if (ctx.state === 'suspended') {
+      /* v1.5.19: resume() can reject (autoplay policy, closing tab) — swallow
+       * the rejection so it never becomes an unhandled promise rejection. */
+      var p = ctx.resume();
+      if (p && p.catch) p.catch(function () {});
+    }
     return ctx;
   }
 
@@ -209,7 +222,10 @@ window.SA = window.SA || {};
   }
 
   function playGuitarNote(freq, time, dur, vel, tone) {
-    if (!ctx) ensureContext();
+    /* v1.5.19: ensureContext() every call (not just when ctx is missing) so an
+     * already-created SUSPENDED context is always resumed; bail out silently
+     * when WebAudio is unavailable instead of throwing on null ctx. */
+    if (!ensureContext()) return;
     if (mixer.guitar.muted) return;
     dur = Math.max(0.08, dur);
     vel = Math.min(1, Math.max(0.05, vel));
@@ -250,7 +266,7 @@ window.SA = window.SA || {};
   }
 
   function playBassNote(freq, time, dur, vel, tone) {
-    if (!ctx) ensureContext();
+    if (!ensureContext()) return;   /* v1.5.19: see playGuitarNote */
     if (mixer.bass.muted) return;
     dur = Math.max(0.1, dur);
     vel = Math.min(1, Math.max(0.05, vel));
@@ -283,7 +299,7 @@ window.SA = window.SA || {};
   /* ---------- metronome ---------- */
 
   function playMetroTick(time, accent, tone, feel) {
-    if (!ctx) ensureContext();
+    if (!ensureContext()) return;   /* v1.5.19: see playGuitarNote */
     if (mixer.metronome.muted) return;
     var vel = accent ? 1.0 : 0.55;
     switch (tone) {
@@ -403,7 +419,7 @@ window.SA = window.SA || {};
   }
 
   function startDrone() {
-    if (!ctx) ensureContext();
+    if (!ensureContext()) return;   /* v1.5.19: see playGuitarNote */
     stopDroneNodes(true);
     var tone = DRONE_TONES[droneTone] || DRONE_TONES.saw;
     var g = ctx.createGain();
@@ -559,7 +575,9 @@ window.SA = window.SA || {};
   function stepsPerBar() { return transport.loopBeats * transport.subdivision; }
 
   function start(overrides) {
-    ensureContext();
+    /* v1.5.19: bail out when WebAudio is unavailable — the old bare call
+     * crashed on `ctx.currentTime` below when context creation failed. */
+    if (!ensureContext()) return;
     if (overrides) Object.keys(overrides).forEach(function (k) { transport[k] = overrides[k]; });
     if (transport.running) return;
     transport.running = true;
@@ -662,6 +680,16 @@ window.SA = window.SA || {};
 
   function schedulerTick() {
     if (!transport.running || !ctx) return;
+    /* v1.5.19: catch-up guard. After tab sleep / timer throttling,
+     * _nextStepTime can lag far behind ctx.currentTime and the loop below
+     * would synchronously schedule hundreds of stale past steps — an
+     * oscillator storm plus onLoop-driven tempo ramps slamming BPM to the
+     * ceiling. Re-anchor the clock onto the beat grid and skip this tick
+     * instead (the next tick schedules from the rephased time). */
+    if (ctx.currentTime - transport._nextStepTime > Math.max(1.0, 2 * beatDur())) {
+      rephase();
+      return;
+    }
     while (transport._nextStepTime < ctx.currentTime + SCHEDULE_AHEAD) {
       scheduleStep(transport._stepIndex, transport._nextStepTime);
       advanceStep();
@@ -720,7 +748,11 @@ window.SA = window.SA || {};
     var stepInLoop = ((musicalIndex % totalSteps) + totalSteps) % totalSteps;
     var stepInBeat = stepInLoop % sub;
     var beatInLoop = Math.floor(stepInLoop / sub);
-    var beatPos = beatInLoop + swingStepTime(stepInBeat, sub, 1, transport.swing, transport.swingRatio).t / bd;
+    /* v1.5.19: swingStepTime(..., 1, ...).t is ALREADY in beats (beatDur=1),
+     * so dividing by bd double-converted: at 120 BPM an 8th note reported
+     * beat 1 instead of 0.5 (beats ran 0,1,1,2,2,... — the cycle banner's
+     * live position jumped a whole beat per eighth). */
+    var beatPos = beatInLoop + swingStepTime(stepInBeat, sub, 1, transport.swing, transport.swingRatio).t;
 
     var st = swingStepTime(stepInBeat, sub, bd, transport.swing, transport.swingRatio);
     var noteDur = st.dur;

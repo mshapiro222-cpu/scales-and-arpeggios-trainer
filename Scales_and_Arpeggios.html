@@ -472,8 +472,8 @@ footer {
   </footer>
 
 <script>
-window.SA_VERSION = "1.5.18";
-window.SA_BUILDDATE = "2026-12-18 23:52";
+window.SA_VERSION = "1.5.19";
+window.SA_BUILDDATE = "2026-12-19 01:57";
 </script>
 <script>
 /* ============================================================
@@ -1683,20 +1683,33 @@ window.SA = window.SA || {};
   function ensureContext() {
     if (!ctx) {
       var AC = window.AudioContext || window.webkitAudioContext;
-      ctx = new AC();
-      master = ctx.createGain();
-      master.gain.value = mixer.master.muted ? 0 : mixer.master.vol;
-      master.connect(ctx.destination);
-      CHANNELS.forEach(function (name) {
-        if (name === 'master') return;
-        var g = ctx.createGain();
-        g.gain.value = mixer[name].muted ? 0 : mixer[name].vol;
-        g.connect(master);
-        channels[name] = g;
-      });
-      noiseBuffer = makeNoiseBuffer();
+      /* v1.5.19: never throw when WebAudio is unavailable — return null and
+       * let callers degrade silently (the app already guards on truthiness). */
+      if (!AC) return null;
+      try {
+        ctx = new AC();
+        master = ctx.createGain();
+        master.gain.value = mixer.master.muted ? 0 : mixer.master.vol;
+        master.connect(ctx.destination);
+        CHANNELS.forEach(function (name) {
+          if (name === 'master') return;
+          var g = ctx.createGain();
+          g.gain.value = mixer[name].muted ? 0 : mixer[name].vol;
+          g.connect(master);
+          channels[name] = g;
+        });
+        noiseBuffer = makeNoiseBuffer();
+      } catch (e) {
+        ctx = null;
+        return null;
+      }
     }
-    if (ctx.state === 'suspended') ctx.resume();
+    if (ctx.state === 'suspended') {
+      /* v1.5.19: resume() can reject (autoplay policy, closing tab) — swallow
+       * the rejection so it never becomes an unhandled promise rejection. */
+      var p = ctx.resume();
+      if (p && p.catch) p.catch(function () {});
+    }
     return ctx;
   }
 
@@ -1847,7 +1860,10 @@ window.SA = window.SA || {};
   }
 
   function playGuitarNote(freq, time, dur, vel, tone) {
-    if (!ctx) ensureContext();
+    /* v1.5.19: ensureContext() every call (not just when ctx is missing) so an
+     * already-created SUSPENDED context is always resumed; bail out silently
+     * when WebAudio is unavailable instead of throwing on null ctx. */
+    if (!ensureContext()) return;
     if (mixer.guitar.muted) return;
     dur = Math.max(0.08, dur);
     vel = Math.min(1, Math.max(0.05, vel));
@@ -1888,7 +1904,7 @@ window.SA = window.SA || {};
   }
 
   function playBassNote(freq, time, dur, vel, tone) {
-    if (!ctx) ensureContext();
+    if (!ensureContext()) return;   /* v1.5.19: see playGuitarNote */
     if (mixer.bass.muted) return;
     dur = Math.max(0.1, dur);
     vel = Math.min(1, Math.max(0.05, vel));
@@ -1921,7 +1937,7 @@ window.SA = window.SA || {};
   /* ---------- metronome ---------- */
 
   function playMetroTick(time, accent, tone, feel) {
-    if (!ctx) ensureContext();
+    if (!ensureContext()) return;   /* v1.5.19: see playGuitarNote */
     if (mixer.metronome.muted) return;
     var vel = accent ? 1.0 : 0.55;
     switch (tone) {
@@ -2041,7 +2057,7 @@ window.SA = window.SA || {};
   }
 
   function startDrone() {
-    if (!ctx) ensureContext();
+    if (!ensureContext()) return;   /* v1.5.19: see playGuitarNote */
     stopDroneNodes(true);
     var tone = DRONE_TONES[droneTone] || DRONE_TONES.saw;
     var g = ctx.createGain();
@@ -2197,7 +2213,9 @@ window.SA = window.SA || {};
   function stepsPerBar() { return transport.loopBeats * transport.subdivision; }
 
   function start(overrides) {
-    ensureContext();
+    /* v1.5.19: bail out when WebAudio is unavailable — the old bare call
+     * crashed on `ctx.currentTime` below when context creation failed. */
+    if (!ensureContext()) return;
     if (overrides) Object.keys(overrides).forEach(function (k) { transport[k] = overrides[k]; });
     if (transport.running) return;
     transport.running = true;
@@ -2300,6 +2318,16 @@ window.SA = window.SA || {};
 
   function schedulerTick() {
     if (!transport.running || !ctx) return;
+    /* v1.5.19: catch-up guard. After tab sleep / timer throttling,
+     * _nextStepTime can lag far behind ctx.currentTime and the loop below
+     * would synchronously schedule hundreds of stale past steps — an
+     * oscillator storm plus onLoop-driven tempo ramps slamming BPM to the
+     * ceiling. Re-anchor the clock onto the beat grid and skip this tick
+     * instead (the next tick schedules from the rephased time). */
+    if (ctx.currentTime - transport._nextStepTime > Math.max(1.0, 2 * beatDur())) {
+      rephase();
+      return;
+    }
     while (transport._nextStepTime < ctx.currentTime + SCHEDULE_AHEAD) {
       scheduleStep(transport._stepIndex, transport._nextStepTime);
       advanceStep();
@@ -2358,7 +2386,11 @@ window.SA = window.SA || {};
     var stepInLoop = ((musicalIndex % totalSteps) + totalSteps) % totalSteps;
     var stepInBeat = stepInLoop % sub;
     var beatInLoop = Math.floor(stepInLoop / sub);
-    var beatPos = beatInLoop + swingStepTime(stepInBeat, sub, 1, transport.swing, transport.swingRatio).t / bd;
+    /* v1.5.19: swingStepTime(..., 1, ...).t is ALREADY in beats (beatDur=1),
+     * so dividing by bd double-converted: at 120 BPM an 8th note reported
+     * beat 1 instead of 0.5 (beats ran 0,1,1,2,2,... — the cycle banner's
+     * live position jumped a whole beat per eighth). */
+    var beatPos = beatInLoop + swingStepTime(stepInBeat, sub, 1, transport.swing, transport.swingRatio).t;
 
     var st = swingStepTime(stepInBeat, sub, bd, transport.swing, transport.swingRatio);
     var noteDur = st.dur;
@@ -2973,7 +3005,6 @@ window.SA = window.SA || {};
   var guitarBoard = null;
   var bassBoard = null;
   var boardsByTab = {};
-  var activeNoteTimer = null;
   var loopCount = 0;
 
   /* ================= persistence ================= */
@@ -3945,15 +3976,28 @@ window.SA = window.SA || {};
     }
     if (guitarBoard) guitarBoard.setActive(null);
     if (bassBoard) bassBoard.setActive(null);
+    clearBoardTimers();   /* v1.5.19: no highlight may outlive the transport */
     $('playBtn').textContent = '▶ Play';
     $('playBtn').classList.remove('playing');
   }
 
   function scheduleNoteClear(board) {
-    if (activeNoteTimer) clearTimeout(activeNoteTimer);
-    activeNoteTimer = setTimeout(function () {
+    /* v1.5.19: PER-BOARD timer. The old module-global activeNoteTimer meant
+     * guitar and bass highlights cancelled each other's clear timers — when
+     * both boards fired in the same tick, one board's dot stayed .lit
+     * permanently (its clear timer had been overwritten before it ran). */
+    if (!board) return;
+    if (board._clearTimer) clearTimeout(board._clearTimer);
+    board._clearTimer = setTimeout(function () {
+      board._clearTimer = null;
       if (board) board.setActive(null);
     }, 220);
+  }
+
+  function clearBoardTimers() {
+    [guitarBoard, bassBoard].forEach(function (b) {
+      if (b && b._clearTimer) { clearTimeout(b._clearTimer); b._clearTimer = null; }
+    });
   }
 
   function bassPositionToBoard(info) {
@@ -4768,9 +4812,13 @@ window.SA = window.SA || {};
   function bindShortcuts() {
     document.addEventListener('keydown', function (e) {
       var tag = (e.target.tagName || '').toLowerCase();
-      /* Inputs/selects own their keys; a focused BUTTON already fires its
-       * native click on space/enter, so shortcuts must not double-fire. */
-      if (tag === 'input' || tag === 'select' || tag === 'textarea' || tag === 'button') return;
+      /* Inputs/selects/textareas own their keys entirely. A focused BUTTON
+       * fires its native click on space/enter, so those two keys must not
+       * double-fire — but v1.5.19 blocks ONLY those there: S/M/D/B/G and the
+       * arrow shortcuts keep working after clicking Play/Tab/Swing/preset
+       * buttons (the old guard dropped every shortcut on any focused button). */
+      if (tag === 'input' || tag === 'select' || tag === 'textarea') return;
+      if (tag === 'button' && (e.key === ' ' || e.key === 'Enter')) return;
       /* Never hijack browser/system combos (Ctrl+S save, Ctrl+D bookmark…). */
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       switch (e.key) {
@@ -5082,7 +5130,7 @@ window.SA = window.SA || {};
     });
     A.resetMixer();
     loopCount = 0;
-    if (activeNoteTimer) { clearTimeout(activeNoteTimer); activeNoteTimer = null; }
+    clearBoardTimers();   /* v1.5.19: was the module-global activeNoteTimer */
     buildAllUI();
     saveSettings();
   }
