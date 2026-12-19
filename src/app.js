@@ -83,6 +83,12 @@ window.SA = window.SA || {};
   /* Validate one saved value against its factory-default contract.
    * Never throws, never returns undefined: anything unrecognized falls back
    * to the default, numbers are clamped to their sane range. */
+  /* v1.5.20: own-property test — prototype-chain keys like 'toString',
+   * 'constructor', 'valueOf' or 'hasOwnProperty' are truthy on any object
+   * via the prototype chain, so a plain `TABLE[v] ? v : d` lookup let them
+   * bypass sanitization and crash boot/playback later. */
+  function hasOwn(obj, key) { return Object.prototype.hasOwnProperty.call(obj, key); }
+
   function sanitizeSetting(k, v) {
     var d = DEFAULT_STATE[k];
     if (v === null || v === undefined) return d;
@@ -104,11 +110,14 @@ window.SA = window.SA || {};
       }
     }
     if (typeof d === 'string') {
+      /* v1.5.20: reject non-strings immediately — an array like ["C"] would
+       * otherwise coerce to "C" in the table lookup below and pass as valid. */
+      if (typeof v !== 'string') return d;
       switch (k) {
-        case 'key': return T.KEY_BY_ID[v] ? v : d;
-        case 'tuning': return (T.TUNINGS[v] && v !== 'bass') ? v : d;
-        case 'scaleId': return T.SCALE_BY_ID[v] ? v : d;
-        case 'arpId': return T.ARP_BY_ID[v] ? v : d;
+        case 'key': return hasOwn(T.KEY_BY_ID, v) ? v : d;
+        case 'tuning': return (hasOwn(T.TUNINGS, v) && v !== 'bass') ? v : d;
+        case 'scaleId': return hasOwn(T.SCALE_BY_ID, v) ? v : d;
+        case 'arpId': return hasOwn(T.ARP_BY_ID, v) ? v : d;
         case 'tab': return (v === 'scales' || v === 'arpeggios' || v === 'cycle') ? v : d;
         case 'spelling': return (v === 'auto' || v === 'sharp' || v === 'flat') ? v : d;
         case 'pattern': return (v === 'up' || v === 'down' || v === 'updown' || v === 'three' ||
@@ -116,11 +125,11 @@ window.SA = window.SA || {};
         case 'shapeMode': return (v === 'auto' || v === 'off' || v === 'manual') ? v : d;
         case 'labelMode': return (v === 'notes' || v === 'intervals') ? v : d;
         case 'metroFeel': return (v === 'all' || v === 'backbeat') ? v : d;
-        case 'metroTone': return A.METRO_TONES[v] ? v : d;
-        case 'guitarTone': return A.GUITAR_TONES[v] ? v : d;
-        case 'bassTone': return A.BASS_TONES[v] ? v : d;
-        case 'bassPattern': return B.PATTERNS[v] ? v : d;
-        case 'droneTone': return A.DRONE_TONES[v] ? v : d;
+        case 'metroTone': return hasOwn(A.METRO_TONES, v) ? v : d;
+        case 'guitarTone': return hasOwn(A.GUITAR_TONES, v) ? v : d;
+        case 'bassTone': return hasOwn(A.BASS_TONES, v) ? v : d;
+        case 'bassPattern': return hasOwn(B.PATTERNS, v) ? v : d;
+        case 'droneTone': return hasOwn(A.DRONE_TONES, v) ? v : d;
         case 'droneVoicing': return (v === 'root' || v === 'power' || v === 'pad') ? v : d;
         case 'cycleHarmony': return (v === 'major' || v === 'minor' || v === 'harmonicMinor') ? v : d;
         case 'cycleDepth': return (v === '7ths' || v === 'triads') ? v : d;
@@ -129,8 +138,10 @@ window.SA = window.SA || {};
       }
     }
     if (k === 'shapeSel') {
+      /* v1.5.20: frets live on the guitar board (0..FRETS_GUITAR); 23/24
+       * used to pass and rendered off-board. */
       if (typeof v === 'object' && typeof v.string === 'number' && typeof v.fret === 'number' &&
-          v.string >= 0 && v.string <= 5 && v.fret >= 0 && v.fret <= 24) {
+          v.string >= 0 && v.string <= 5 && v.fret >= 0 && v.fret <= T.FRETS_GUITAR) {
         return { string: Math.round(v.string), fret: Math.round(v.fret) };
       }
       return d;
@@ -142,7 +153,7 @@ window.SA = window.SA || {};
         var p = v[i];
         if (p && typeof p === 'object' &&
             Number.isInteger(p.string) && p.string >= 0 && p.string <= 5 &&
-            Number.isInteger(p.fret) && p.fret >= 0 && p.fret <= 24 &&
+            Number.isInteger(p.fret) && p.fret >= 0 && p.fret <= T.FRETS_GUITAR &&
             Number.isInteger(p.midi) && p.midi >= 0 && p.midi <= 127) {
           clean.push({ string: p.string, fret: p.fret, midi: p.midi });
         }
@@ -906,7 +917,13 @@ window.SA = window.SA || {};
     updateSwingVisibility();
   }
 
-  function clampBpm(v) { return Math.max(40, Math.min(240, Math.round(v || 100))); }
+  /* v1.5.20: coerce cleanly — Number('abc') is NaN (not 100), so fall back
+   * explicitly; this keeps SA.App.setBpm('abc') from poisoning state.bpm. */
+  function clampBpm(v) {
+    var n = Number(v);
+    if (!isFinite(n) || n === 0) n = 100;
+    return Math.max(40, Math.min(240, Math.round(n)));
+  }
 
   function setBpm(v) {
     state.bpm = clampBpm(v);

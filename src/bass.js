@@ -54,7 +54,12 @@ window.SA = window.SA || {};
    * } */
 
   function generateBar(ctx) {
-    var gen = GENERATORS[ctx.pattern] || GENERATORS.root;
+    /* v1.5.20: own-property check — a pattern name like 'toString' or
+     * 'constructor' would otherwise resolve through the prototype chain to
+     * a non-function (or crash), instead of falling back to the root bar. */
+    var gen = Object.prototype.hasOwnProperty.call(GENERATORS, ctx.pattern)
+      ? GENERATORS[ctx.pattern]
+      : GENERATORS.root;
     return gen(ctx);
   }
 

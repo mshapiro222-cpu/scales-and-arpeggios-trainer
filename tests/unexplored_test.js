@@ -5,6 +5,11 @@
  *         Oracle: the app must boot, keep a SANE state (valid enums/ranges),
  *         and play without a single page error. (loadSettings originally copied
  *         raw saved values into state unchecked — this part found that.)
+ *         v1.5.20 hardening: prototype-chain keys ('toString', 'constructor',
+ *         'valueOf' on key/scaleId/tuning/arpId/bassPattern/droneTone), array
+ *         coercions (["C"], ["standard"]), off-board custom-pattern/shapeSel
+ *         frets (23/24 > FRETS_GUITAR) and SA.App.setBpm('abc') must not
+ *         poison state; the saneState oracle now demands own string ids.
  * Part B  speed trainer end-to-end: ramp per loop, clamp at 240, off-toggle,
  *         speedEvery phase. (speedCb/speedStep had zero coverage.)
  * Part C  cycle tab WHILE PLAYING: cycleBars/order/harmony/depth/key changes
@@ -193,9 +198,12 @@ function setBpmVal(w, d, v) {
 function validCustom(v) {
   if (v === null) return true;
   if (!Array.isArray(v)) return false;
+  /* v1.5.20: frets live on the guitar board (0..FRETS_GUITAR = 22); the
+   * sanitizer now rejects off-board frets, so the oracle must too —
+   * otherwise an out-of-board fret slipping through would look "sane". */
   return v.every(p => p && typeof p === 'object'
     && Number.isInteger(p.string) && p.string >= 0 && p.string <= 5
-    && Number.isInteger(p.fret) && p.fret >= 0 && p.fret <= 24
+    && Number.isInteger(p.fret) && p.fret >= 0 && p.fret <= 22
     && Number.isInteger(p.midi) && p.midi >= 0 && p.midi <= 127);
 }
 function saneState(w) {
@@ -204,10 +212,15 @@ function saneState(w) {
   try { st = w.SA.App.getState(); } catch (e) { return ['getState threw: ' + e.message]; }
   const T = w.SA.Theory, A = w.SA.Audio, B = w.SA.Bass;
   const oneOf = (arr, v) => arr.indexOf(v) >= 0;
-  if (!T.KEY_BY_ID[st.key]) errs.push('key=' + JSON.stringify(st.key));
-  if (!T.TUNINGS[st.tuning]) errs.push('tuning=' + JSON.stringify(st.tuning));
-  if (!T.SCALE_BY_ID[st.scaleId]) errs.push('scaleId=' + JSON.stringify(st.scaleId));
-  if (!T.ARP_BY_ID[st.arpId]) errs.push('arpId=' + JSON.stringify(st.arpId));
+  /* v1.5.20: lookup-table keys must be own string properties — a plain
+   * TABLE[st.key] check passes for prototype-chain keys ('toString',
+   * 'constructor', …) and for non-strings that coerce ('["C"]' → "C"). */
+  const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const saneLookup = (tbl, v) => typeof v === 'string' && hasOwn(tbl, v);
+  if (!saneLookup(T.KEY_BY_ID, st.key)) errs.push('key=' + JSON.stringify(st.key));
+  if (!saneLookup(T.TUNINGS, st.tuning)) errs.push('tuning=' + JSON.stringify(st.tuning));
+  if (!saneLookup(T.SCALE_BY_ID, st.scaleId)) errs.push('scaleId=' + JSON.stringify(st.scaleId));
+  if (!saneLookup(T.ARP_BY_ID, st.arpId)) errs.push('arpId=' + JSON.stringify(st.arpId));
   if (!oneOf(['scales', 'arpeggios', 'cycle'], st.tab)) errs.push('tab=' + JSON.stringify(st.tab));
   if (!oneOf(['auto', 'sharp', 'flat'], st.spelling)) errs.push('spelling=' + JSON.stringify(st.spelling));
   if (!oneOf(['up', 'down', 'updown', 'three', 'four', 'random', 'shape'], st.pattern)) errs.push('pattern=' + JSON.stringify(st.pattern));
@@ -220,16 +233,23 @@ function saneState(w) {
   if (!(Number.isInteger(st.maxFret) && st.maxFret >= 1 && st.maxFret <= 22)) errs.push('maxFret=' + JSON.stringify(st.maxFret));
   if (!(st.minFret < st.maxFret)) errs.push('fret range inverted: ' + st.minFret + '-' + st.maxFret);
   if (!oneOf(['all', 'backbeat'], st.metroFeel)) errs.push('metroFeel=' + JSON.stringify(st.metroFeel));
-  if (!A.METRO_TONES[st.metroTone]) errs.push('metroTone=' + JSON.stringify(st.metroTone));
-  if (!A.GUITAR_TONES[st.guitarTone]) errs.push('guitarTone=' + JSON.stringify(st.guitarTone));
-  if (!A.BASS_TONES[st.bassTone]) errs.push('bassTone=' + JSON.stringify(st.bassTone));
-  if (!B.PATTERNS[st.bassPattern]) errs.push('bassPattern=' + JSON.stringify(st.bassPattern));
-  if (!A.DRONE_TONES[st.droneTone]) errs.push('droneTone=' + JSON.stringify(st.droneTone));
+  if (!saneLookup(A.METRO_TONES, st.metroTone)) errs.push('metroTone=' + JSON.stringify(st.metroTone));
+  if (!saneLookup(A.GUITAR_TONES, st.guitarTone)) errs.push('guitarTone=' + JSON.stringify(st.guitarTone));
+  if (!saneLookup(A.BASS_TONES, st.bassTone)) errs.push('bassTone=' + JSON.stringify(st.bassTone));
+  if (!saneLookup(B.PATTERNS, st.bassPattern)) errs.push('bassPattern=' + JSON.stringify(st.bassPattern));
+  if (!saneLookup(A.DRONE_TONES, st.droneTone)) errs.push('droneTone=' + JSON.stringify(st.droneTone));
   if (!oneOf(['root', 'power', 'pad'], st.droneVoicing)) errs.push('droneVoicing=' + JSON.stringify(st.droneVoicing));
   if (!oneOf(['major', 'minor', 'harmonicMinor'], st.cycleHarmony)) errs.push('cycleHarmony=' + JSON.stringify(st.cycleHarmony));
   if (!oneOf(['7ths', 'triads'], st.cycleDepth)) errs.push('cycleDepth=' + JSON.stringify(st.cycleDepth));
   if (!oneOf(['asc', 'desc', 'circle', 'random'], st.cycleOrder)) errs.push('cycleOrder=' + JSON.stringify(st.cycleOrder));
   if (!oneOf([1, 2, 4], st.cycleBars)) errs.push('cycleBars=' + JSON.stringify(st.cycleBars));
+  /* v1.5.20: the manual shape anchor must stay on the guitar board
+   * (string 0–5, fret 0–22); the sanitizer now rejects off-board anchors. */
+  if (!(st.shapeSel && typeof st.shapeSel === 'object'
+    && Number.isInteger(st.shapeSel.string) && st.shapeSel.string >= 0 && st.shapeSel.string <= 5
+    && Number.isInteger(st.shapeSel.fret) && st.shapeSel.fret >= 0 && st.shapeSel.fret <= 22)) {
+    errs.push('shapeSel=' + JSON.stringify(st.shapeSel));
+  }
   if (!validCustom(st.customPatternScales)) errs.push('customPatternScales=' + JSON.stringify(st.customPatternScales));
   if (!validCustom(st.customPatternArps)) errs.push('customPatternArps=' + JSON.stringify(st.customPatternArps));
   ['countIn', 'metroOn', 'swing', 'bassOn', 'droneOn', 'belowRoot', 'patternEdit', 'hideOutside', 'speedOn', 'showBassBoard'].forEach(k => {
@@ -285,6 +305,41 @@ async function partA() {
     ['clean cycle boot', { tab: 'cycle' }, 'cycle'],
     ['invalid JSON', undefined, undefined, '{not json at all'],
     ['prototype pollution', undefined, undefined, '{"__proto__": {"polluted": true}}'],
+    /* v1.5.20: prototype-chain keys must not bypass sanitization — plain
+     * TABLE[v] lookups treated 'toString'/'constructor'/'valueOf' as valid
+     * ids (truthy via the prototype chain), poisoning state and crashing
+     * boot/playback. */
+    ['key toString (proto)', { key: 'toString' }],
+    ['key constructor (proto)', { key: 'constructor' }],
+    ['key valueOf (proto)', { key: 'valueOf' }],
+    ['scaleId toString (proto)', { scaleId: 'toString' }],
+    ['scaleId constructor (proto)', { scaleId: 'constructor' }],
+    ['scaleId valueOf (proto)', { scaleId: 'valueOf' }],
+    ['tuning toString (proto)', { tuning: 'toString' }],
+    ['tuning constructor (proto)', { tuning: 'constructor' }],
+    ['arpId toString (proto)', { arpId: 'toString' }],
+    ['arpId valueOf (proto)', { arpId: 'valueOf' }],
+    ['bassPattern toString (proto) + bass on', { bassPattern: 'toString', bassOn: true }],
+    ['bassPattern constructor (proto) + bass on', { bassPattern: 'constructor', bassOn: true }],
+    ['bassPattern valueOf (proto) + bass on', { bassPattern: 'valueOf', bassOn: true }],
+    ['droneTone toString (proto) + drone on', { droneTone: 'toString', droneOn: true }],
+    ['droneTone constructor (proto) + drone on', { droneTone: 'constructor', droneOn: true }],
+    ['droneTone valueOf (proto) + drone on', { droneTone: 'valueOf', droneOn: true }],
+    /* v1.5.20: non-strings must never coerce into valid ids (["C"] → "C"). */
+    ['key ["C"] array coercion', { key: ['C'] }],
+    ['key ["toString"] array coercion', { key: ['toString'] }],
+    ['tuning ["standard"] array coercion', { tuning: ['standard'] }],
+    ['scaleId ["ionian"] array coercion', { scaleId: ['ionian'] }],
+    /* v1.5.20: custom-pattern / shape anchors must stay on the board
+     * (frets 23/24 are off the 22-fret guitar neck). */
+    ['customPatternScales off-board frets 23/24',
+      { customPatternScales: [{ string: 0, fret: 23, midi: 64 }, { string: 0, fret: 24, midi: 65 }] }],
+    ['customPatternArps off-board fret 24',
+      { customPatternArps: [{ string: 1, fret: 24, midi: 65 }] }],
+    ['customPatternScales mixed on/off-board',
+      { customPatternScales: [{ string: 0, fret: 3, midi: 55 }, { string: 0, fret: 23, midi: 64 }] }],
+    ['shapeSel off-board fret 23', { shapeMode: 'manual', shapeSel: { string: 0, fret: 23 } }],
+    ['shapeSel off-board fret 24', { shapeMode: 'manual', shapeSel: { string: 0, fret: 24 } }],
   ];
   for (const [name, saved, tab, raw] of scenarios) {
     const { w, d, errors } = await boot(saved, raw);
@@ -302,6 +357,70 @@ async function partA() {
       if (pb) { pb.click(); await pump(w, 0.3); pb.click(); }
     } catch (e) { errors.push('play threw: ' + e.message); }
     check('A[' + name + ']: no errors during playback', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+
+  /* v1.5.20: the BPM API must coerce string input cleanly — the old
+   * `Math.round(v || 100)` turned setBpm('abc') into NaN and poisoned
+   * state.bpm (and every beat-duration calculation downstream). */
+  {
+    const { w, d, errors } = await boot(null);
+    const st = () => w.SA.App.getState();
+    const bpm0 = st().bpm;
+    w.SA.App.setBpm('abc');
+    check('A[setBpm("abc")]: bpm stays a finite number',
+      typeof st().bpm === 'number' && isFinite(st().bpm), 'bpm=' + String(st().bpm));
+    check('A[setBpm("abc")]: falls back to the 100 default, not NaN',
+      st().bpm === 100, 'bpm=' + String(st().bpm));
+    check('A[setBpm("abc")]: transport tempo matches',
+      w.SA.Audio.transport.bpm === 100, 'transport=' + String(w.SA.Audio.transport.bpm));
+    w.SA.App.setBpm('140');
+    check('A[setBpm("140")]: numeric strings still coerce',
+      st().bpm === 140, 'bpm=' + String(st().bpm));
+    w.SA.App.setBpm(null);
+    check('A[setBpm(null)]: null falls back to 100', st().bpm === 100, 'bpm=' + String(st().bpm));
+    w.SA.App.setBpm(0);
+    check('A[setBpm(0)]: zero falls back to 100 (no clamp to 40)',
+      st().bpm === 100, 'bpm=' + String(st().bpm));
+    w.SA.App.setBpm(-50);
+    check('A[setBpm(-50)]: clamps to the 40 floor', st().bpm === 40, 'bpm=' + String(st().bpm));
+    w.SA.App.setBpm(9999);
+    check('A[setBpm(9999)]: clamps to the 240 ceiling', st().bpm === 240, 'bpm=' + String(st().bpm));
+    check('A[setBpm]: original bpm was sane before the attack', bpm0 === 100, 'bpm0=' + bpm0);
+
+    /* v1.5.20: generateBar() must fall back to the root bar for
+     * prototype-chain pattern names — the old `GENERATORS[v] || root`
+     * resolved 'toString' through the prototype chain and invoked
+     * Object.prototype.toString as the "generator". */
+    const bassCtx = function (pattern) {
+      return {
+        pattern: pattern, rootPc: 2,
+        scalePcs: { 2: true, 4: true, 7: true, 9: true },
+        arpSemis: null, chord: null,
+        loopBeats: 2, subdivision: 2, swing: false, swingRatio: 2 / 3
+      };
+    };
+    let rootBar = null, protoErr = null;
+    let protoBar = null;
+    try { rootBar = w.SA.Bass.generateBar(bassCtx('root')); } catch (e) { protoErr = String(e); }
+    try { protoBar = w.SA.Bass.generateBar(bassCtx('toString')); } catch (e) { protoErr = protoErr || String(e); }
+    check('A[generateBar("toString")]: no throw, returns the root bar',
+      !protoErr && Array.isArray(protoBar) && JSON.stringify(protoBar) === JSON.stringify(rootBar),
+      protoErr || ('got=' + JSON.stringify(protoBar)));
+    let ctorErr = null, ctorBar = null;
+    try { ctorBar = w.SA.Bass.generateBar(bassCtx('constructor')); } catch (e) { ctorErr = String(e); }
+    check('A[generateBar("constructor")]: no throw, returns the root bar',
+      !ctorErr && Array.isArray(ctorBar) && JSON.stringify(ctorBar) === JSON.stringify(rootBar),
+      ctorErr || ('got=' + JSON.stringify(ctorBar)));
+    /* sanity: a real pattern still generates its own (different) bar */
+    let walkBar = null;
+    try { walkBar = w.SA.Bass.generateBar(bassCtx('walk')); } catch (e) { /* reported below */ }
+    check('A[generateBar("walk")]: real patterns unaffected',
+      Array.isArray(walkBar) && walkBar.length === 2 &&
+      JSON.stringify(walkBar) !== JSON.stringify(rootBar),
+      JSON.stringify(walkBar));
+
+    check('A[setBpm]: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
     w.close();
   }
 }
