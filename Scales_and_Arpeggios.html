@@ -472,8 +472,8 @@ footer {
   </footer>
 
 <script>
-window.SA_VERSION = "1.5.21";
-window.SA_BUILDDATE = "2026-12-19 04:23";
+window.SA_VERSION = "1.5.22";
+window.SA_BUILDDATE = "2026-12-19 06:48";
 </script>
 <script>
 /* ============================================================
@@ -2957,8 +2957,11 @@ window.SA = window.SA || {};
 /* ============================================================
  * Ultimate Guitar Scale & Arpeggio Practice Studio
  * app.js — state, UI bindings, playback sequencer,
- *          diatonic arpeggio cycle engine, keyboard shortcuts,
- *          localStorage persistence
+ *          diatonic arpeggio cycle engine, keyboard shortcuts
+ *
+ * v1.5.22: settings persistence REMOVED — the app always boots
+ * from its factory defaults (nothing is read from or written to
+ * localStorage anymore).
  * ============================================================ */
 window.SA = window.SA || {};
 
@@ -3028,122 +3031,11 @@ window.SA = window.SA || {};
   var boardsByTab = {};
   var loopCount = 0;
 
-  /* ================= persistence ================= */
-
-  var LS_KEY = 'sa_studio_settings_v1';
+  /* Persistence removed in v1.5.22: app always starts fresh with defaults.
+   * saveSettings is now a no-op to avoid removing 47 call sites. */
 
   function saveSettings() {
-    try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch (e) {}
-  }
-
-  /* Validate one saved value against its factory-default contract.
-   * Never throws, never returns undefined: anything unrecognized falls back
-   * to the default, numbers are clamped to their sane range. */
-  /* v1.5.20: own-property test — prototype-chain keys like 'toString',
-   * 'constructor', 'valueOf' or 'hasOwnProperty' are truthy on any object
-   * via the prototype chain, so a plain `TABLE[v] ? v : d` lookup let them
-   * bypass sanitization and crash boot/playback later. */
-  function hasOwn(obj, key) { return Object.prototype.hasOwnProperty.call(obj, key); }
-
-  function sanitizeSetting(k, v) {
-    var d = DEFAULT_STATE[k];
-    if (v === null || v === undefined) return d;
-    if (typeof d === 'boolean') return (v === true || v === false) ? v : d;
-    if (typeof d === 'number') {
-      if (typeof v !== 'number' || !isFinite(v)) return d;
-      switch (k) {
-        case 'bpm': return Math.min(240, Math.max(40, Math.round(v)));
-        case 'subdivision': return (v === 1 || v === 2 || v === 3 || v === 4) ? v : d;
-        case 'cycleBars': return (v === 1 || v === 2 || v === 4) ? v : d;
-        case 'speedStep': return (v === 2 || v === 5) ? v : d;
-        case 'speedEvery': return (v === 1 || v === 2 || v === 4 || v === 8) ? v : d;
-        case 'swingRatio': return (v > 0.5 && v < 0.8) ? v : d;
-        case 'minFret': return Math.min(21, Math.max(0, Math.round(v)));
-        case 'maxFret': return Math.min(22, Math.max(1, Math.round(v)));
-        case 'shapeFret': return Math.min(22, Math.max(0, Math.round(v)));
-        case 'shapeSpan': return Math.min(8, Math.max(2, Math.round(v)));
-        default: return d;
-      }
-    }
-    if (typeof d === 'string') {
-      /* v1.5.20: reject non-strings immediately — an array like ["C"] would
-       * otherwise coerce to "C" in the table lookup below and pass as valid. */
-      if (typeof v !== 'string') return d;
-      switch (k) {
-        case 'key': return hasOwn(T.KEY_BY_ID, v) ? v : d;
-        case 'tuning': return (hasOwn(T.TUNINGS, v) && v !== 'bass') ? v : d;
-        case 'scaleId': return hasOwn(T.SCALE_BY_ID, v) ? v : d;
-        case 'arpId': return hasOwn(T.ARP_BY_ID, v) ? v : d;
-        case 'tab': return (v === 'scales' || v === 'arpeggios' || v === 'cycle') ? v : d;
-        case 'spelling': return (v === 'auto' || v === 'sharp' || v === 'flat') ? v : d;
-        case 'pattern': return (v === 'up' || v === 'down' || v === 'updown' || v === 'three' ||
-          v === 'four' || v === 'random' || v === 'shape') ? v : d;
-        case 'shapeMode': return (v === 'auto' || v === 'off' || v === 'manual') ? v : d;
-        case 'labelMode': return (v === 'notes' || v === 'intervals') ? v : d;
-        case 'metroFeel': return (v === 'all' || v === 'backbeat') ? v : d;
-        case 'metroTone': return hasOwn(A.METRO_TONES, v) ? v : d;
-        case 'guitarTone': return hasOwn(A.GUITAR_TONES, v) ? v : d;
-        case 'bassTone': return hasOwn(A.BASS_TONES, v) ? v : d;
-        case 'bassPattern': return hasOwn(B.PATTERNS, v) ? v : d;
-        case 'droneTone': return hasOwn(A.DRONE_TONES, v) ? v : d;
-        case 'droneVoicing': return (v === 'root' || v === 'power' || v === 'pad') ? v : d;
-        case 'cycleHarmony': return (v === 'major' || v === 'minor' || v === 'harmonicMinor') ? v : d;
-        case 'cycleDepth': return (v === '7ths' || v === 'triads') ? v : d;
-        case 'cycleOrder': return (v === 'asc' || v === 'desc' || v === 'circle' || v === 'random') ? v : d;
-        default: return d;
-      }
-    }
-    if (k === 'shapeSel') {
-      /* v1.5.20: frets live on the guitar board (0..FRETS_GUITAR); 23/24
-       * used to pass and rendered off-board. */
-      if (typeof v === 'object' && typeof v.string === 'number' && typeof v.fret === 'number' &&
-          v.string >= 0 && v.string <= 5 && v.fret >= 0 && v.fret <= T.FRETS_GUITAR) {
-        return { string: Math.round(v.string), fret: Math.round(v.fret) };
-      }
-      return d;
-    }
-    if (k === 'customPatternScales' || k === 'customPatternArps') {
-      if (!Array.isArray(v)) return d;
-      var clean = [];
-      for (var i = 0; i < v.length; i++) {
-        var p = v[i];
-        if (p && typeof p === 'object' &&
-            Number.isInteger(p.string) && p.string >= 0 && p.string <= 5 &&
-            Number.isInteger(p.fret) && p.fret >= 0 && p.fret <= T.FRETS_GUITAR &&
-            Number.isInteger(p.midi) && p.midi >= 0 && p.midi <= 127) {
-          clean.push({ string: p.string, fret: p.fret, midi: p.midi });
-        }
-      }
-      return clean.length ? clean : d;
-    }
-    return d;
-  }
-
-  function loadSettings() {
-    try {
-      var raw = localStorage.getItem(LS_KEY);
-      if (!raw) return;
-      var saved = JSON.parse(raw);
-      if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return;
-      /* Iterate DEFAULT_STATE's OWN keys — not the saved object's — so unknown
-       * keys and '__proto__' entries in a corrupt/hand-edited save are rejected
-       * outright, and every value passes through sanitizeSetting before it can
-       * reach state (a bogus key/scaleId/tuning used to crash the whole app). */
-      var repaired = 0;
-      Object.keys(DEFAULT_STATE).forEach(function (k) {
-        if (!Object.prototype.hasOwnProperty.call(saved, k)) return;
-        var safe = sanitizeSetting(k, saved[k]);
-        if (JSON.stringify(safe) !== JSON.stringify(saved[k])) repaired++;
-        state[k] = safe;
-      });
-      /* Reconcile the fret window: a corrupt save could store an inverted or
-       * degenerate range even when both ends are individually valid. */
-      if (state.minFret >= state.maxFret) {
-        state.maxFret = Math.max(state.minFret + 1, Math.min(22, state.maxFret));
-        repaired++;
-      }
-      if (repaired) saveSettings();
-    } catch (e) {}
+    /* no-op: settings are not persisted between sessions */
   }
 
   /* ================= helpers ================= */
@@ -5200,8 +5092,8 @@ window.SA = window.SA || {};
   }
 
   /* Reset everything — state, mixer, transport and UI — back to the factory
-   * defaults, on every page. Persisted settings are overwritten with the
-   * defaults so a reload lands in the same state. */
+   * defaults, on every page. (Since v1.5.22 this is also what every fresh
+   * open starts from — nothing is persisted between sessions.) */
   function resetAll() {
     if (A.transport.running) stopPlayback();
     Object.keys(DEFAULT_STATE).forEach(function (k) {
@@ -5219,8 +5111,8 @@ window.SA = window.SA || {};
   }
 
   function init() {
-    loadSettings();
-
+    /* No settings are loaded: every open starts from the factory defaults
+     * in `state` (persistence was removed in v1.5.22). */
     buildAllUI();
     bindShortcuts();
 

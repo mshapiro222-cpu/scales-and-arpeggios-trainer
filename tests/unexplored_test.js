@@ -2,14 +2,12 @@
  *
  * Part A  corrupted / legacy localStorage: every setting key is attacked with
  *         out-of-range, wrong-type, bogus-enum, inverted and malformed values.
- *         Oracle: the app must boot, keep a SANE state (valid enums/ranges),
- *         and play without a single page error. (loadSettings originally copied
- *         raw saved values into state unchecked — this part found that.)
- *         v1.5.20 hardening: prototype-chain keys ('toString', 'constructor',
- *         'valueOf' on key/scaleId/tuning/arpId/bassPattern/droneTone), array
- *         coercions (["C"], ["standard"]), off-board custom-pattern/shapeSel
- *         frets (23/24 > FRETS_GUITAR) and SA.App.setBpm('abc') must not
- *         poison state; the saneState oracle now demands own string ids.
+ *         v1.5.22 oracle: persistence was REMOVED — the app never reads
+ *         storage, so every garbage save must be ignored and boot state must
+ *         equal a clean-boot snapshot exactly, with no page errors.
+ *         (History: loadSettings originally copied raw saved values into
+ *         state unchecked; v1.5.20 added prototype-chain/array-coercion
+ *         hardening; v1.5.22 removed loadSettings entirely.)
  * Part B  speed trainer end-to-end: ramp per loop, clamp at 240, off-toggle,
  *         speedEvery phase. (speedCb/speedStep had zero coverage.)
  * Part C  cycle tab WHILE PLAYING: cycleBars/order/harmony/depth/key changes
@@ -26,8 +24,8 @@
  * Part I  tap tempo (fake clock: averaging, gap reset, clamps) + keyboard
  *         shortcuts (space/s/m/d/b/g/arrows, modifier & focus guards).
  * Part J  neck-focus clamp sliders (mutual clamping, presets, mid-play
- *         rephrase), bass board toggle + persistence, slider BPM, restored
- *         custom-pattern edit mode.
+ *         rephrase), bass board toggle (nothing is persisted since v1.5.22),
+ *         slider BPM, custom-pattern edit mode (stale saves ignored).
  * Part T  diatonic-cycle defects: static banner UP NEXT duplicated NOW;
  *         cycle board / Walking Bass used the Scales-tab scaleId instead of
  *         the cycle harmony; bass 'follow' smeared chord 0's arpeggio over
@@ -45,8 +43,8 @@
  *         MIDI 38 (D2) after switching to Drop D, not the stale cached 40.
  * Part W  v1.5.18 fixes: 'strings' drone spawns a symmetric -7c/+7c ensemble
  *         pair (mean detune 0, both voices retuned by refreshDroneRoot);
- *         stopPlayback() syncs state.droneOn / #droneCb / storage so Stop is
- *         a clean all-stop; rim/hat metronome noise read offsets stay below
+ *         stopPlayback() syncs state.droneOn / #droneCb so Stop is a clean
+ *         all-stop; rim/hat metronome noise read offsets stay below
  *         half the 1.0s buffer (deterministic via pinned Math.random);
  *         droneFreqs() falls back to the root voicing for garbage input.
  * Part X  v1.5.19 fixes: a 60s scheduler clock jump no longer storms hundreds
@@ -130,7 +128,9 @@ function makeAudioStub(w) {
   w.webkitAudioContext = AudioContextStub;
 }
 
-/* ---------- boot helper: fresh DOM per scenario, error-collecting ---------- */
+/* ---------- boot helper: fresh DOM per scenario, error-collecting ----------
+ * v1.5.22: persistence removed — `saved`/`rawJson` now only seed storage to
+ * prove the app IGNORES it (every boot must land on factory defaults). */
 async function boot(saved, rawJson) {
   const store = {};
   if (rawJson !== undefined) store[LS_KEY] = rawJson;
@@ -263,7 +263,12 @@ function saneState(w) {
  * PART A — corrupted / legacy saved settings
  * ========================================================================== */
 async function partA() {
-  console.log('\n=== (A) Corrupted / legacy saved settings ===');
+  console.log('\n=== (A) Corrupted / legacy saved settings are IGNORED (v1.5.22: no persistence) ===');
+  /* Reference clean-boot state: since the app no longer reads storage, every
+   * garbage save below must be ignored such that boot state matches this exactly. */
+  const ref = await boot(null);
+  const cleanJson = JSON.stringify(ref.w.SA.App.getState());
+  ref.w.close();
   const scenarios = [
     ['bpm 0', { bpm: 0 }],
     ['bpm 9999', { bpm: 9999 }],
@@ -345,12 +350,15 @@ async function partA() {
     const { w, d, errors } = await boot(saved, raw);
     let sane = [];
     try { sane = saneState(w); } catch (e) { sane = ['saneState threw: ' + e.message]; }
-    check('A[' + name + ']: state sane after load', sane.length === 0, sane.slice(0, 3).join('; '));
+    check('A[' + name + ']: state sane after boot', sane.length === 0, sane.slice(0, 3).join('; '));
+    const st = w.SA.App.getState();
+    const clean = JSON.parse(cleanJson);
+    const diffs = Object.keys(clean).filter(k =>
+      JSON.stringify(clean[k]) !== JSON.stringify(st[k]));
+    check('A[' + name + ']: saved data ignored — state equals clean defaults',
+      diffs.length === 0,
+      diffs.slice(0, 5).map(k => k + '=' + JSON.stringify(st[k])).join(' '));
     check('A[' + name + ']: no boot errors', errors.length === 0, errors.slice(0, 2).join(' | '));
-    if (tab === 'cycle' && w.SA && w.SA.App) {
-      const strip = d.getElementById('progressionStrip');
-      check('A[' + name + ']: cycle banner rendered', !!(strip && strip.children.length > 0));
-    }
     /* playback must survive */
     try {
       const pb = d.getElementById('playBtn');
@@ -685,17 +693,23 @@ async function partD() {
    * count-in bar (old bug: onLoop(1) fired there); it MUST bump after one
    * full musical loop. */
   {
-    /* Deterministic 1-bar loop: custom 3-note pattern (seqLen 3 < 8 steps),
-     * seeded via localStorage so the app restores it through the normal
-     * sanitization path. */
-    const cp = [
-      { string: 0, fret: 3, midi: 55 },
-      { string: 1, fret: 0, midi: 52 },
-      { string: 2, fret: 0, midi: 47 }
-    ];
-    const { w, d, errors } = await boot(null, JSON.stringify({ customPatternScales: cp }));
+    /* Deterministic 1-bar loop: custom 3-note pattern (seqLen 3 < 8 steps).
+     * v1.5.22: built through the real UI (edit mode -> pick 3 notes -> Done)
+     * instead of a localStorage seed, which the app no longer reads. */
+    const { w, d, errors } = await boot(null);
     const st = () => w.SA.App.getState();
     const tr = () => w.SA.Audio.transport;
+    d.getElementById('customBtn').click();
+    const hit = (s, f) => {
+      const h = d.querySelector('#guitarBoard .fb-hit[data-string="' + s + '"][data-fret="' + f + '"]');
+      if (h) h.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+      return !!h;
+    };
+    check('D-7: hit targets exist', hit(0, 3) && hit(1, 0) && hit(2, 0));
+    d.getElementById('customBtn').click();   /* Done */
+    check('D-7: custom pattern finalized',
+      Array.isArray(st().customPatternScales) && st().customPatternScales.length === 3,
+      JSON.stringify(st().customPatternScales));
     setCb(w, d, 'metroCb', false);
     setCb(w, d, 'countCb', true);
     setCb(w, d, 'speedCb', true);
@@ -1168,7 +1182,8 @@ async function partJ() {
   check('J: show -> section visible + label flips',
     !bsec.classList.contains('hidden') && bbtn.textContent === 'Hide Bass Fretboard' &&
     st().showBassBoard === true);
-  check('J: showBassBoard persisted', store[LS_KEY].indexOf('"showBassBoard":true') >= 0);
+  check('J: showBassBoard NOT persisted (nothing written to localStorage)',
+    Object.keys(store).length === 0, Object.keys(store).join(','));
   bbtn.click();
   check('J: hide -> section hidden + label flips',
     bsec.classList.contains('hidden') && bbtn.textContent === 'Show Bass Fretboard' &&
@@ -1177,21 +1192,31 @@ async function partJ() {
   check('J: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
   w.close();
 
-  /* --- restored custom-pattern EDIT MODE boots clean.
+  /* --- v1.5.22: edit mode can no longer be restored from storage — a stale
+   * edit-mode save must be ignored; edit mode still works through the UI.
    * NOTE: 'custom' is not a pattern enum value — a finalized custom pattern
-   * takes precedence in currentPositions() under any pattern; the sanitizer
-   * correctly rejects bogus pattern strings, so save a valid one. --- */
+   * takes precedence in currentPositions() under any pattern. --- */
   const cp = [{ string: 0, fret: 3, midi: 55 }, { string: 1, fret: 0, midi: 52 },
     { string: 2, fret: 0, midi: 47 }];
   const boot2 = await boot({ pattern: 'up', patternEdit: true, customPatternScales: cp });
   const st2 = () => boot2.w.SA.App.getState();
-  check('J2: edit mode restored', st2().patternEdit === true);
-  check('J2: valid pattern kept', st2().pattern === 'up', 'pattern=' + st2().pattern);
-  check('J2: custom pattern restored', JSON.stringify(st2().customPatternScales) === JSON.stringify(cp));
+  check('J2: stale edit-mode save ignored (patternEdit false)', st2().patternEdit === false,
+    'patternEdit=' + JSON.stringify(st2().patternEdit));
+  check('J2: stale save leaves no custom pattern', st2().customPatternScales === null,
+    JSON.stringify(st2().customPatternScales));
+  /* edit mode is reachable through the UI, and playback works there too */
+  boot2.d.getElementById('customBtn').click();
+  check('J2: edit mode via UI button', st2().patternEdit === true);
+  const hitJ = boot2.d.querySelector('#guitarBoard .fb-hit[data-string="0"][data-fret="3"]');
+  hitJ.dispatchEvent(new boot2.w.MouseEvent('click', { bubbles: true, cancelable: true }));
+  boot2.d.getElementById('customBtn').click();
+  check('J2: single-note pattern finalized via UI',
+    Array.isArray(st2().customPatternScales) && st2().customPatternScales.length === 1,
+    JSON.stringify(st2().customPatternScales));
   boot2.d.getElementById('playBtn').click();
   await pump(boot2.w, 0.3);
-  check('J2: plays in restored edit mode', boot2.w.SA.Audio.transport.running);
-  check('J2: no errors in edit-mode boot', boot2.errors.length === 0,
+  check('J2: plays with the UI-built pattern', boot2.w.SA.Audio.transport.running);
+  check('J2: no errors in edit-mode flow', boot2.errors.length === 0,
     boot2.errors.slice(0, 2).join(' | '));
   boot2.w.close();
 }
@@ -1306,11 +1331,12 @@ async function partK() {
 /* -------------------------------------------------------------------------- */
 /* L — UNREACHABLE TUNING + PICKER CONSISTENCY + DISPLAY SWAPS WHILE PLAYING   */
 /* tuneSel deliberately excludes 'bass' (the bass board uses it internally),   */
-/* but TUNINGS.bass is a valid key, so corrupted storage could still boot      */
-/* into it — the sanitizer must fall back. updateCustomUI and                 */
-/* refreshShapeSelector both write shapeSel.disabled; during pattern edit a   */
-/* theory change must not re-enable the picker. Spelling/tuning swaps run      */
-/* through onTheoryChange mid-play and must not throw or drop the transport.   */
+/* but TUNINGS.bass is a valid key, so a stale save could once boot into it.   */
+/* v1.5.22: storage is not read at all, so such a seed can no longer reach     */
+/* state. updateCustomUI and refreshShapeSelector both write shapeSel.disabled; */
+/* during pattern edit a theory change must not re-enable the picker.          */
+/* Spelling/tuning swaps run through onTheoryChange mid-play and must not throw */
+/* or drop the transport.                                                       */
 /* -------------------------------------------------------------------------- */
 async function partL() {
   console.log('\n=== (L) Unreachable tuning + picker consistency + display swaps ===');
@@ -1319,8 +1345,9 @@ async function partL() {
   const tr = () => w.SA.Audio.transport;
   const gMidis = () => tr().getEvents(0).filter(e => e.chan === 'guitar').map(e => e.midi);
 
-  /* sanitizer must reject the UI-unreachable 'bass' tuning */
-  check('L: tuning=bass sanitized to standard', st().tuning === 'standard',
+  /* v1.5.22: storage is ignored entirely — a stale 'bass' tuning seed (once
+   * sanitized by loadSettings) can no longer reach state at all. */
+  check('L: stale tuning=bass seed ignored — boots standard', st().tuning === 'standard',
     'tuning=' + st().tuning);
   check('L: tuneSel consistent with state', d.getElementById('tuneSel').value === 'standard',
     'value=' + d.getElementById('tuneSel').value);
@@ -1849,11 +1876,17 @@ async function partT() {
 
   /* --- T2: cycle board shows the cycle's PARENT harmony, not the scaleId --- */
   {
-    const { w, d, errors } = await boot({
-      tab: 'cycle', scaleId: 'ionian', cycleHarmony: 'harmonicMinor', key: 'C'
-    });
+    /* v1.5.22: settings are no longer restored from storage — configure via
+     * the real UI (tab click + selectors) instead. */
+    const { w, d, errors } = await boot(null);
     const st = () => w.SA.App.getState();
-    check('T2: restored onto the cycle tab', st().tab === 'cycle', 'tab=' + st().tab);
+    d.querySelector('[data-tab="cycle"]').click();
+    await wait(60);
+    setSel(w, d, 'scaleSel', 'ionian');
+    await wait(40);
+    setSel(w, d, 'cycleHarmonySel', 'harmonicMinor');
+    await wait(60);
+    check('T2: configured onto the cycle tab', st().tab === 'cycle', 'tab=' + st().tab);
     check('T2: Scales-tab scaleId stays ionian while cycle is harmonicMinor',
       st().scaleId === 'ionian' && st().cycleHarmony === 'harmonicMinor',
       'scaleId=' + st().scaleId + ' harmony=' + st().cycleHarmony);
@@ -2448,9 +2481,9 @@ async function partW() {
       w.SA.App.getState().droneOn === false, String(w.SA.App.getState().droneOn));
     check('W2: Stop unchecks #droneCb (UI agrees with silent audio)',
       d.getElementById('droneCb').checked === false, String(d.getElementById('droneCb').checked));
-    check('W2: Stop persists droneOn:false',
-      (store[LS_KEY] || '').indexOf('"droneOn":false') >= 0,
-      (store[LS_KEY] || '').slice(0, 60));
+    check('W2: Stop writes nothing to localStorage (v1.5.22: no persistence)',
+      Object.keys(store).length === 0,
+      Object.keys(store).join(','));
     check('W2: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
     w.close();
   }
@@ -2460,8 +2493,11 @@ async function partW() {
    * click would start at 0.9s of a 1.0s buffer (truncated); the fix caps the
    * offset at 0.45s. Deterministic — no reliance on sampling luck. */
   for (const tone of ['rim', 'hat']) {
-    const { w, d, errors } = await boot({ metroOn: true, metroTone: tone });
+    const { w, d, errors } = await boot(null);
     await wait(60);
+    /* v1.5.22: configure through the UI, not storage seeds */
+    setSel(w, d, 'metroToneSel', tone);
+    await wait(40);
     w.Math.random = () => 0.9;
     d.getElementById('playBtn').click();
     await pump(w, 2.0);
@@ -2504,8 +2540,13 @@ async function partX() {
    * (speedEvery 1) makes the old behavior doubly visible: the storm also
    * fired onLoop dozens of times and ramped BPM. */
   {
-    const { w, d, errors } = await boot({ bpm: 120, speedOn: true, speedEvery: 1 });
+    const { w, d, errors } = await boot(null);
     await wait(60);
+    /* v1.5.22: configure through the UI, not storage seeds */
+    setBpmVal(w, d, 120);
+    setCb(w, d, 'speedCb', true);
+    setSel(w, d, 'speedEverySel', '1');
+    await wait(40);
     d.getElementById('playBtn').click();
     await pump(w, 0.5);
     const oscsBefore = w.__oscs.length;
@@ -2559,8 +2600,10 @@ async function partX() {
    * must advance 0, 0.5, 1, 1.5, ... (swingStepTime(..., 1, ...).t is
    * already in beats; the old extra / bd double-converted it). */
   {
-    const { w, d, errors } = await boot({ bpm: 120 });
+    const { w, d, errors } = await boot(null);
     await wait(60);
+    setBpmVal(w, d, 120);           /* v1.5.22: via the UI, not storage seeds */
+    await wait(40);
     const beats = [];
     d.getElementById('playBtn').click();
     await wait(40);
@@ -2592,8 +2635,12 @@ async function partX() {
    * their .lit dots (per-board timers; the shared global timer let one
    * board's clear cancel the other's, leaving a dot stuck .lit). */
   {
-    const { w, d, errors } = await boot({ showBassBoard: true, bassOn: true });
+    const { w, d, errors } = await boot(null);
     await wait(60);
+    /* v1.5.22: configure through the UI, not storage seeds */
+    d.getElementById('bassBoardBtn').click();
+    setCb(w, d, 'bassCb', true);
+    await wait(40);
     d.getElementById('playBtn').click();     /* wires transport.onStep */
     await wait(40);
     w.SA.Audio.stop();                        /* halt the scheduler; keep onStep */

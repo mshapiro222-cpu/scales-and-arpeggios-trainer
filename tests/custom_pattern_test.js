@@ -102,8 +102,9 @@ async function main() {
   check('default tone is a valid key', toneKeys.indexOf(st().droneTone) >= 0, st().droneTone);
   setSel('droneToneSel', 'organ');
   check('changing tone updates state.droneTone', st().droneTone === 'organ', st().droneTone);
-  const saved1 = JSON.parse(store['sa_studio_settings_v1'] || '{}');
-  check('tone choice persisted', saved1.droneTone === 'organ', saved1.droneTone);
+  /* v1.5.22: persistence removed — the tone choice must NOT be written anywhere */
+  check('tone choice NOT persisted (nothing written to localStorage)',
+    Object.keys(store).length === 0, Object.keys(store));
   setSel('droneToneSel', 'saw');
 
   console.log('\n=== (2) Below-root toggle (scales) ===');
@@ -209,27 +210,31 @@ async function main() {
   check('scales pattern survived tab round-trip', st().customPatternScales && st().customPatternScales.length === 2);
   $('customClearBtn').click();
 
-  console.log('\n=== (5) Persistence of new keys ===');
-  /* set a pattern + belowRoot + droneTone, then reload from the same store */
+  console.log('\n=== (5) No persistence across reload ===');
+  /* v1.5.22: persistence removed — set pattern + belowRoot + droneTone, then
+   * reload: nothing may survive. A stale save sitting in the store (left
+   * behind by older versions) must be ignored, not restored. */
   st().customPatternScales = [{ string: 0, fret: 3, midi: T.midiForPosition('standard', 0, 3) }];
   setCb('belowRootCb', true);
   setSel('droneToneSel', 'strings');
-  const saved = JSON.parse(store['sa_studio_settings_v1'] || '{}');
-  check('save includes customPatternScales', Array.isArray(saved.customPatternScales) && saved.customPatternScales.length === 1, saved.customPatternScales);
-  check('save includes belowRoot', saved.belowRoot === true, saved.belowRoot);
-  check('save includes droneTone', saved.droneTone === 'strings', saved.droneTone);
+  check('settings changes write nothing to localStorage', Object.keys(store).length === 0, Object.keys(store));
 
   dom.window.close();
 
-  /* fresh page with the saved store -> restored */
+  /* stale save from an older version — must be ignored on boot */
+  store['sa_studio_settings_v1'] = JSON.stringify({
+    customPatternScales: [{ string: 0, fret: 3, midi: T.midiForPosition('standard', 0, 3) }],
+    belowRoot: true, droneTone: 'strings'
+  });
   const dom2 = loadDom(store);
   const w2 = dom2.window;
   await wait(200);
   const st2 = w2.SA.App.getState();
-  check('reload restores customPatternScales', st2.customPatternScales && st2.customPatternScales.length === 1, st2.customPatternScales);
-  check('reload restores belowRoot', st2.belowRoot === true, st2.belowRoot);
-  check('reload restores droneTone', st2.droneTone === 'strings', st2.droneTone);
-  check('restored pattern re-enables its UI (Clear visible)', w2.document.getElementById('customClearBtn').style.display !== 'none');
+  check('reload does NOT restore customPatternScales', st2.customPatternScales === null, st2.customPatternScales);
+  check('reload does NOT restore belowRoot', st2.belowRoot === false, st2.belowRoot);
+  check('reload does NOT restore droneTone', st2.droneTone === 'saw', st2.droneTone);
+  check('stale save leaves no pattern UI (Clear hidden)', w2.document.getElementById('customClearBtn').style.display === 'none');
+  delete store['sa_studio_settings_v1']; /* back to an empty store for section (6) */
 
   console.log('\n=== (6) Reset-to-defaults clears the new keys ===');
   const w2d = w2.document;
@@ -239,10 +244,12 @@ async function main() {
   await wait(40);
   $2('playBtn').click();
   await wait(20);
-  /* mess up: enter + exit edit mode (pattern live), bounce tabs */
+  /* mess up: enter edit mode, pick a note, Done (pattern live), bounce tabs */
   $2('customBtn').click();
   check('reset test: edit mode active before reset', w2.SA.App.getState().patternEdit === true);
-  $2('customBtn').click(); /* Done — pattern live again */
+  const hitR = w2d.querySelector('#guitarBoard .fb-hit[data-string="0"][data-fret="3"]');
+  hitR.dispatchEvent(new w2.MouseEvent('click', { bubbles: true, cancelable: true }));
+  $2('customBtn').click(); /* Done — pattern live */
   w2d.querySelector('[data-tab="cycle"]').click();
   await wait(30);
   w2d.querySelector('[data-tab="scales"]').click();
@@ -261,9 +268,8 @@ async function main() {
   check('reset UI: hint cleared', $2('customHint').textContent === '', JSON.stringify($2('customHint').textContent));
   check('reset UI: belowRootCb unchecked', $2('belowRootCb').checked === false);
   check('reset UI: droneToneSel back to saw', $2('droneToneSel').value === 'saw', $2('droneToneSel').value);
-  const saved2 = JSON.parse(store['sa_studio_settings_v1'] || '{}');
-  check('reset persists defaults',
-    saved2.customPatternScales === null && saved2.belowRoot === false && saved2.droneTone === 'saw', saved2);
+  /* v1.5.22: nothing is persisted, so the reset must not write anything either */
+  check('reset writes nothing to localStorage', Object.keys(store).length === 0, Object.keys(store));
   const evsR = w2.SA.Audio.transport.getEvents(0).filter(e => e.chan === 'guitar');
   check('reset loop falls back to shape/full-neck', evsR.length > 3, evsR.length);
   dom2.window.close();
