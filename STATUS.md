@@ -4,10 +4,10 @@
 > first and UPDATE it in the same commit as any ship. The repo is the single
 > source of truth; chat transcripts are evidence, not records.
 
-**Last updated:** 2026-12-19 (settings persistence removed)
-**Current version:** v1.5.22 (`27ddd01`)
+**Last updated:** 2026-12-19 (independent audit: dead-code cleanup)
+**Current version:** v1.5.23 (`157c706`)
 **Tree:** clean · **GitHub:** `origin/main` in sync · **Gate:** 19/19 suites green
-**Backup:** `/workspace/Scales & Arpeggios BACKUP v1.5.22.zip` (8.4 MB, 546 files, integrity-verified; excludes `node_modules` + `archive/`, includes `.git`)
+**Backup:** `/workspace/Scales & Arpeggios BACKUP v1.5.23.zip` (8.9 MB, 575 files, integrity-verified; excludes `node_modules` + `archive/`, includes `.git`)
 
 ---
 
@@ -44,6 +44,7 @@
 
 | Version | Commit | Date (UTC) | Chat | What |
 |---|---|---|---|---|
+| v1.5.23 | `157c706` | 12-19 | CHAT F | **Independent audit — dead-code cleanup, no behavior change**: removed never-called `letterIndex`/`spellWithLetter`/`chordPositions`/`nearestScaleTone`, unused `DEGREE_NUMS`/`DEGREE_LOWER`, `cagedSpans`, the ignored `span` param of `scaleShapes`, the no-op `saveSettings` + 47 call sites, legacy `state.shapeSpan`; unexported `applyMixer`/`isRunning`/`bassMidiForPc`/`INTERVAL_COLORS`; test call sites + stale comments updated. No runtime bugs found (scheduler/bass/reset paths reviewed) |
 | v1.5.22 | `27ddd01` | 12-19 | CHAT F | **Settings persistence removed** (user request): app always boots from factory defaults; `saveSettings()` is now a no-op; persistence_test.js rewritten as a no-persistence suite; unexplored Parts A/J2/L/T2/D-7/W3/X reworked off storage seeds |
 | v1.5.21 | `6a0b239` | 12-19 | CHAT C | Cycle banner restart/loop-boundary desync fixes; in-scale Bass 'follow' on Scales tab; custom-pattern MIDI re-sort on tuning change; all-board highlight timer clearing (Part Z, 34 checks) |
 | v1.5.20 | `d26e20b` | 12-19 | CHAT B | Settings sanitization hardened: prototype-chain keys, array coercion, off-board frets; `clampBpm` API coercion; `generateBar` own-property guard |
