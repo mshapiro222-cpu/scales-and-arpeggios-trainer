@@ -145,12 +145,9 @@ check('swing ratio bounds', 0.5 < 2 / 3 && 2 / 3 < 0.75);
  * the user's verified C major "G shape" (root low-E f8):
  *   low E: 8 · A: 5-7-8 · D: 5-7 · G: 4-5-7 · B: 5-6-8 · high e: 5-7-8
  */
-check('cagedSpans is the fixed 5-fret box width',
-  Array.isArray(T.cagedSpans()) && T.cagedSpans().length === 1 && T.cagedSpans()[0] === 5,
-  T.cagedSpans());
-const caged = T.scaleShapes('standard', 0, [0, 2, 4, 5, 7, 9, 11], 4);
+const caged = T.scaleShapes('standard', 0, [0, 2, 4, 5, 7, 9, 11]);
 check('C major produces 5 CAGED boxes', caged.length === 5, caged.length);
-check('bass tuning produces no shapes', T.scaleShapes('bass', 0, [0, 2, 4, 5, 7, 9, 11], 4).length === 0);
+check('bass tuning produces no shapes', T.scaleShapes('bass', 0, [0, 2, 4, 5, 7, 9, 11]).length === 0);
 
 /* ground truth: the C major G shape = the box anchored on low-E fret 8,
  * window frets 4-8, played E8 A5 A7 A8 D5 D7 G4 G5 G7 B5 B6 B8 e5 e7 e8 */
@@ -189,7 +186,7 @@ check('shapes: root-first, ascending, root lowest, scale tones, 5-fret, root<=13
 /* every key produces exactly 5 CAGED boxes */
 let allKeysOk = true, allKeysReason = '';
 for (let pc = 0; pc < 12; pc++) {
-  const n = T.scaleShapes('standard', pc, [0, 2, 4, 5, 7, 9, 11], 5).length;
+  const n = T.scaleShapes('standard', pc, [0, 2, 4, 5, 7, 9, 11]).length;
   if (n !== 5) { allKeysOk = false; allKeysReason = 'key pc' + pc + ' has ' + n; break; }
 }
 check('all 12 keys produce exactly 5 CAGED boxes', allKeysOk, allKeysReason);

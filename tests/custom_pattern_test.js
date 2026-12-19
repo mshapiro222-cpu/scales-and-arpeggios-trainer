@@ -110,8 +110,8 @@ async function main() {
   console.log('\n=== (2) Below-root toggle (scales) ===');
   check('belowRootCb exists on scales tab', !!$('belowRootCb'));
   const semis = [0, 2, 4, 5, 7, 9, 11]; /* C major */
-  const offShapes = T.scaleShapes('standard', 0, semis, 4, false);
-  const onShapes = T.scaleShapes('standard', 0, semis, 4, true);
+  const offShapes = T.scaleShapes('standard', 0, semis, false);
+  const onShapes = T.scaleShapes('standard', 0, semis, true);
   /* Compare by PITCH per shape: duplicate-pitch unisons may be represented by
    * a different (string,fret) cell in each mode, but the pitch sets must nest
    * (root-up ⊆ below-root) and each below-root shape must be a clean run. */

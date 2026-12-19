@@ -156,10 +156,10 @@ function eventSet(events) {
   return s;
 }
 /* oracle: positions of the shape with the given anchor, independent of the app */
-function shapePositionsByAnchor(scaleId, span, anchorString, anchorFret) {
+function shapePositionsByAnchor(scaleId, anchorString, anchorFret) {
   const rpc = T().KEY_BY_ID[state().key].rootPc;
   const semis = T().SCALE_BY_ID[scaleId].semis;
-  const shapes = T().scaleShapes(state().tuning, rpc, semis, span);
+  const shapes = T().scaleShapes(state().tuning, rpc, semis);
   for (const sh of shapes) {
     if (sh.anchorString === anchorString && sh.anchorFret === anchorFret) return posSet(sh.positions);
   }
@@ -191,7 +191,7 @@ async function main() {
   check('T1: state anchor changed', anchor2 !== anchor0, { anchor2, anchor0 });
   const r2 = await playAndCapture(500);
   const ev2 = eventSet(r2.ev);
-  const expect0 = shapePositionsByAnchor('ionian', 4, state().shapeSel.string, state().shapeSel.fret);
+  const expect0 = shapePositionsByAnchor('ionian', state().shapeSel.string, state().shapeSel.fret);
   check('T1: second play matches the NEWLY selected shape',
     r2.ok && expect0 && setsEqual(ev2, expect0),
     { played: [...ev2].slice(0, 6), expected: expect0 ? [...expect0].slice(0, 6) : null });
@@ -204,7 +204,7 @@ async function main() {
   check('T2: dorian shape options exist', optVals.length > 0, optVals);
   setSel('shapeSel', optVals[optVals.length - 1]);
   const st2 = state();
-  const expect2 = shapePositionsByAnchor('dorian', st2.shapeSpan, st2.shapeSel.string, st2.shapeSel.fret);
+  const expect2 = shapePositionsByAnchor('dorian', st2.shapeSel.string, st2.shapeSel.fret);
   const r3 = await playAndCapture(500);
   const ev3 = eventSet(r3.ev);
   check('T2: play after scale change matches new scale + shape',
@@ -219,7 +219,7 @@ async function main() {
   setSel('shapeSel', optVals3[0]);
   const st3 = state();
   /* NOTE: the scale is still dorian here (changed in T2) — oracle must use it */
-  const expect3 = shapePositionsByAnchor(st3.scaleId, st3.shapeSpan, st3.shapeSel.string, st3.shapeSel.fret);
+  const expect3 = shapePositionsByAnchor(st3.scaleId, st3.shapeSel.string, st3.shapeSel.fret);
   const r4 = await playAndCapture(500);
   const ev4 = eventSet(r4.ev);
   check('T3: play after key change matches new key + shape',
@@ -237,7 +237,7 @@ async function main() {
   check('T4: playing with events', okT4a && tr().running);
   setSel('shapeSel', '2'); /* mid-playback switch -> refreshEvents path */
   const stT4 = state();
-  const expectT4 = shapePositionsByAnchor('ionian', stT4.shapeSpan, stT4.shapeSel.string, stT4.shapeSel.fret);
+  const expectT4 = shapePositionsByAnchor('ionian', stT4.shapeSel.string, stT4.shapeSel.fret);
   const okT4b = await pumpUntil(() => {
     const ev = eventSet(guitarEvents());
     return expectT4 && setsEqual(ev, expectT4);
@@ -264,7 +264,7 @@ async function main() {
   const cPcs = new Set([0, 2, 4, 5, 7, 9, 11]); /* C ionian pcs */
   /* oracle: after the tuning change the manual anchor {string,fret} is looked
    * up in the Eb shape list; if absent the app falls back to shape 0 */
-  const ebShapes = T().scaleShapes('eb', 0, T().SCALE_BY_ID['ionian'].semis, state().shapeSpan);
+  const ebShapes = T().scaleShapes('eb', 0, T().SCALE_BY_ID['ionian'].semis);
   let ebShape = ebShapes[0];
   for (const sh of ebShapes) {
     if (sh.anchorString === state().shapeSel.string && sh.anchorFret === state().shapeSel.fret) { ebShape = sh; break; }
@@ -308,7 +308,7 @@ async function main() {
   const st = state();
   const defaultsOk =
     st.key === 'C' && st.scaleId === 'ionian' && st.arpId === 'maj7' && st.pattern === 'up' &&
-    st.shapeMode === 'auto' && st.shapeSpan === 4 && st.minFret === 0 && st.maxFret === 22 &&
+    st.shapeMode === 'auto' && st.minFret === 0 && st.maxFret === 22 &&
     st.hideOutside === false && st.labelMode === 'notes' && st.bpm === 100 &&
     st.swing === false && st.subdivision === 2 && st.countIn === false &&
     st.bassOn === false && st.bassPattern === 'root' && st.metroOn === true &&
@@ -358,7 +358,7 @@ async function main() {
   click('resetBtnScales');
   const r8 = await playAndCapture(500);
   const ev8 = eventSet(r8.ev);
-  const ionShapes = T().scaleShapes('standard', 0, T().SCALE_BY_ID['ionian'].semis, 4);
+  const ionShapes = T().scaleShapes('standard', 0, T().SCALE_BY_ID['ionian'].semis);
   /* default shapeMode is 'auto': shape closest to neck centre (0+22)/2 = 11 */
   let bestI = 0, bestD = Infinity;
   ionShapes.forEach((sh, i) => {

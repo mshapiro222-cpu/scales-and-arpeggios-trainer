@@ -103,7 +103,7 @@ for (const p of expected) {
  *           | s4: E4(64) | s5: G4(67) A4(69)  => 10 positions */
 check('expected set has 10 positions after dedup', expectedDedup.length === 10, 'got ' + expectedDedup.length);
 
-const shapes = T.scaleShapes('standard', 0, T.SCALE_BY_ID['maj_pent'].semis, 5);
+const shapes = T.scaleShapes('standard', 0, T.SCALE_BY_ID['maj_pent'].semis);
 const target = shapes.find(sh => sh.anchorString === 1 && sh.anchorFret === 3);
 check('shape anchored A-string fret 3 exists', !!target);
 if (target) {
@@ -146,8 +146,7 @@ let sweepBad = 0, sweepTotal = 0;
 const SEMIS = T.SCALES.map(s => s.semis);
 for (let rootPc = 0; rootPc < 12; rootPc++) {
   SEMIS.forEach(semis => {
-    [5, 7].forEach(span => {
-      T.scaleShapes('standard', rootPc, semis, span).forEach(sh => {
+      T.scaleShapes('standard', rootPc, semis).forEach(sh => {
         const pcSet = {};
         semis.forEach(s => { pcSet[(rootPc + s) % 12] = true; });
         sh.positions.forEach(p => {
@@ -162,7 +161,6 @@ for (let rootPc = 0; rootPc < 12; rootPc++) {
               (midiOk ? '' : ' MIDI-MISMATCH') + (pcOk ? '' : ' WRONG-PC') + (fretOk ? '' : ' OUT-OF-WINDOW'));
           }
         });
-      });
     });
   });
 }

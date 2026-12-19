@@ -17,17 +17,7 @@ window.SA = window.SA || {};
   var LETTERS = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
   var NAT_PC = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 
-  function letterIndex(name) { return LETTERS.indexOf(name.charAt(0).toUpperCase()); }
   function pcOfLetter(letter) { return NAT_PC[letter.toUpperCase()]; }
-
-  /* Spell a pitch class using a given letter (accidental inferred). */
-  function spellWithLetter(pc, letter) {
-    var nat = pcOfLetter(letter);
-    var diff = ((pc - nat) % 12 + 12) % 12;
-    if (diff === 0) return letter;
-    if (diff <= 2) return letter + String.fromCharCode(9839).repeat(diff);      // ♯
-    return letter + String.fromCharCode(9837).repeat(12 - diff);                // ♭
-  }
 
   /* Standard chromatic tables (rotated to any root for passing-tone spelling). */
   var SHARP_CHROM = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
@@ -78,10 +68,6 @@ window.SA = window.SA || {};
 
   var KEY_BY_ID = {};
   KEYS.forEach(function (k) { KEY_BY_ID[k.id] = k; });
-
-  /* Diatonic degree numbers (1-based) for the major scale. */
-  var DEGREE_NUMS = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII'];
-  var DEGREE_LOWER = ['i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii'];
 
   /* ---------- scale library ----------
    * Each scale: semitone offsets from the root + a `degrees` array mapping
@@ -573,14 +559,6 @@ window.SA = window.SA || {};
     return path;
   }
 
-  /* Chord voicing positions for a set of semitone offsets over a root pc,
-   * restricted to a fret window; returns positions sorted by midi. */
-  function chordPositions(tuningId, rootPc, semis, minFret, maxFret) {
-    var set = {};
-    semis.forEach(function (s) { set[(rootPc + s) % 12] = true; });
-    return pickPositions(tuningId, set, minFret, maxFret, true);
-  }
-
   /* ---------- CAGED shapes / positions ----------
    * A "shape" is one of the five CAGED boxes for the key: a fixed 5-fret
    * window containing every tone of the scale or arpeggio, anchored on the
@@ -609,18 +587,13 @@ window.SA = window.SA || {};
    * Returns [{ id, name, anchorString, anchorFret, minFret, maxFret,
    *            positions: [{string, fret, pc, midi, degree}] }]
    *
-   * `span` is accepted for backwards compatibility but the CAGED box width is
-   * fixed at 5 frets; the argument is ignored. */
+   * `belowRoot` shifts each box a scale-step down (root at the top of the
+   * window instead of the bottom). CAGED box width is fixed at 5 frets. */
   var STRING_NAMES = ['E', 'A', 'D', 'G', 'B', 'e'];
   var CAGED_BOX_WIDTH = 5;       /* every CAGED box spans 5 frets */
   var CAGED_MAX_ROOT_FRET = 13;  /* never place a root above fret 13 */
 
-  /* The span dropdown is no longer meaningful (boxes are fixed width); kept
-   * as a single entry so existing UI code that reads cagedSpans() keeps
-   * working. */
-  function cagedSpans() { return [CAGED_BOX_WIDTH]; }
-
-  function scaleShapes(tuningId, rootPc, semis, span, belowRoot) {
+  function scaleShapes(tuningId, rootPc, semis, belowRoot) {
     var t = TUNINGS[tuningId] || TUNINGS.standard;
     if (t === TUNINGS.bass) return [];            /* shapes are a guitar concept */
     var maxFret = FRETS_GUITAR;
@@ -852,7 +825,6 @@ window.SA = window.SA || {};
     ARPEGGIOS: ARPEGGIOS,
     ARP_BY_ID: ARP_BY_ID,
     DIATONIC: DIATONIC,
-    DEGREE_NUMS: DEGREE_NUMS,
     TUNINGS: TUNINGS,
     FRETS_GUITAR: FRETS_GUITAR,
     FRETS_BASS: FRETS_BASS,
@@ -868,10 +840,8 @@ window.SA = window.SA || {};
     midiForPosition: midiForPosition,
     midiToFreq: midiToFreq,
     pickPositions: pickPositions,
-    chordPositions: chordPositions,
     scaleShapes: scaleShapes,
     arpeggioShapes: arpeggioShapes,
-    cagedSpans: cagedSpans,
     pcOfName: pcOfName
   };
 })(window.SA);

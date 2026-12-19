@@ -837,7 +837,6 @@ window.SA = window.SA || {};
     METRO_TONES: METRO_TONES,
     DRONE_TONES: DRONE_TONES,
     ensureContext: ensureContext,
-    applyMixer: applyMixer,
     getMixer: function () { return mixer; },
     setChannel: function (name, patch) {
       if (!mixer[name]) return;
@@ -855,7 +854,6 @@ window.SA = window.SA || {};
     stop: stop,
     rephase: rephase,
     setTempo: setTempo,
-    isRunning: function () { return transport.running; },
     transport: transport,
     tap: tap,
     swingStepTime: swingStepTime,

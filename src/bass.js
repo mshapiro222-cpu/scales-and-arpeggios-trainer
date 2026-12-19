@@ -33,16 +33,6 @@ window.SA = window.SA || {};
     return low;
   }
 
-  /* Nearest scale tone below/above a pitch class (for walking approach). */
-  function nearestScaleTone(pc, scalePcs, direction) {
-    var best = null;
-    for (var d = 1; d <= 6; d++) {
-      var cand = direction > 0 ? (pc + d) % 12 : (pc - d + 12) % 12;
-      if (scalePcs[cand]) { best = cand; break; }
-    }
-    return best;
-  }
-
   /* ---------- pattern generators ----------
    * Each generator returns an array of events for ONE bar:
    *   { step, durBeats, midi, chan:'bass', vel }
@@ -294,7 +284,6 @@ window.SA = window.SA || {};
   SA.Bass = {
     PATTERNS: PATTERNS,
     generateBar: generateBar,
-    generateLoop: generateLoop,
-    bassMidiForPc: bassMidiForPc
+    generateLoop: generateLoop
   };
 })(window.SA);

@@ -49,7 +49,6 @@ const T = window.SA.Theory;
 const TUNINGS = T.TUNINGS;
 const FRETS = T.FRETS_GUITAR;
 const SCALES = T.SCALES;
-const SPANS = [3, 4, 5, 6, 7, 8];   /* swept to prove span no longer matters */
 const TUNING_IDS = ['standard', 'eb', 'dropd', 'bass'];
 const BOX_WIDTH = 5;
 const MAX_ROOT_FRET = 13;
@@ -220,12 +219,11 @@ function checkCompleteness(tag, shape, oracleShape) {
 for (const tuningId of TUNING_IDS) {
   for (let root = 0; root < 12; root++) {
     for (const scale of SCALES) {
-      for (const span of SPANS) {
         invocations++;
-        const tag = tuningId + '/root' + root + '/' + scale.id + '/span' + span;
+        const tag = tuningId + '/root' + root + '/' + scale.id;
         let shapes;
         try {
-          shapes = T.scaleShapes(tuningId, root, scale.semis, span);
+          shapes = T.scaleShapes(tuningId, root, scale.semis);
         } catch (e) {
           viol(tag, 'THREW ' + e.message);
           continue;
@@ -265,7 +263,6 @@ for (const tuningId of TUNING_IDS) {
             checkCompleteness(tag, shape, exp);
           }
         }
-      }
     }
   }
 }

@@ -101,22 +101,22 @@ check('A4 B major in "flat" spelling = Cb Db Eb Fb Gb Ab Bb',
 /* ============ PART B — shape coverage ============ */
 console.log('\n--- Part B: shape coverage ---');
 
-/* scaleShapes(tuningId, rootPc, semis, span) — single span per call */
+/* scaleShapes(tuningId, rootPc, semis) — CAGED boxes are fixed 5-fret */
 function semisOf(scaleId) {
   const s = Object.values(T.SCALES).find(x => x.id === scaleId);
   return s ? s.semis.slice() : null;
 }
-function shapesFor(scaleId, rootPc, span) {
-  return T.scaleShapes('standard', rootPc, semisOf(scaleId), span);
+function shapesFor(scaleId, rootPc) {
+  return T.scaleShapes('standard', rootPc, semisOf(scaleId));
 }
 /* v1.2.0: a CAGED box QUALIFIES when its full 5-fret window (minFret..maxFret)
  * holds every pitch class of the scale — not the playable run, which is a subset
  * for boxes whose root sits high in the window. Window scale coverage is
  * computed from the tuning + window bounds, independent of the run. */
-function coverageCheck(scaleId, rootPc, span, need) {
+function coverageCheck(scaleId, rootPc, need) {
   const t = T.TUNINGS.standard;
   const scalePcs = new Set(semisOf(scaleId).map(sem => (rootPc + sem) % 12));
-  const shapes = shapesFor(scaleId, rootPc, span);
+  const shapes = shapesFor(scaleId, rootPc);
   let incomplete = 0;
   shapes.forEach(s => {
     const coveredScale = new Set();
@@ -132,36 +132,21 @@ function coverageCheck(scaleId, rootPc, span, need) {
 }
 
 (function () {
-  const r = coverageCheck('ionian', 0, 5, 7);
-  check('B1 every major-scale shape (span 5) covers all 7 pitch classes',
+  const r = coverageCheck('ionian', 0, 7);
+  check('B1 every major-scale shape covers all 7 pitch classes',
     r.incomplete === 0 && r.shapes.length > 0, r.incomplete + ' incomplete of ' + r.shapes.length);
-  /* v1.2.0: CAGED boxes are a fixed 5-fret width — the span argument is
-   * ignored, so a span-1 request yields the same five 5-fret boxes. Assert
-   * the boxes are 5 frets wide and identical to the span-5 request. */
-  const s1 = shapesFor('ionian', 0, 1);
-  const s5 = shapesFor('ionian', 0, 5);
-  check('B2a span is ignored: span-1 boxes are 5 frets wide (fixed CAGED width)',
-    s1.length > 0 && s1.every(sh => sh.maxFret - sh.minFret === 4),
-    s1.length + ' shapes');
-  check('B2a2 span-1 and span-5 produce identical box sets',
-    JSON.stringify(s1.map(s => s.anchorString + ':' + s.anchorFret)) ===
-    JSON.stringify(s5.map(s => s.anchorString + ':' + s.anchorFret)),
-    { s1: s1.length, s5: s5.length });
-  const span3 = coverageCheck('ionian', 0, 3, 7);
-  check('B2b every major shape covers all 7 pitch classes (span ignored)',
-    span3.incomplete === 0, span3.incomplete + ' incomplete of ' + span3.shapes.length);
-  const pent = coverageCheck('maj_pent', 0, 4, 5);
+  const pent = coverageCheck('maj_pent', 0, 5);
   check('B3 pentatonic shapes all complete and non-empty',
     pent.incomplete === 0 && pent.shapes.length > 0, pent.incomplete + '/' + pent.shapes.length);
-  const chrom = coverageCheck('chromatic', 0, 7, 12);
+  const chrom = coverageCheck('chromatic', 0, 12);
   check('B4 chromatic shapes cover all 12 pitch classes',
     chrom.incomplete === 0 && chrom.shapes.length > 0, chrom.incomplete + '/' + chrom.shapes.length);
-  const ids = shapesFor('ionian', 0, 5).map(s => s.id);
+  const ids = shapesFor('ionian', 0).map(s => s.id);
   check('B5 shape ids sequential',
     ids.length > 0 && ids.every((id, i) => id === 'shape_' + i), ids);
   /* v1.2.0: exactly five CAGED boxes (one per root-string E/A/D/G/B),
    * roots at or below fret 13, every window exactly 5 frets */
-  const caged = shapesFor('ionian', 0, 5);
+  const caged = shapesFor('ionian', 0);
   check('B6 exactly 5 CAGED boxes for a major key',
     caged.length === 5, caged.length);
   check('B6b every CAGED root is at or below fret 13',

@@ -423,7 +423,6 @@ window.SA = window.SA || {};
     createBassBoard: createBassBoard,
     renderLegend: renderLegend,
     intervalCategory: intervalCategory,
-    intervalLabelForSemi: intervalLabelForSemi,
-    INTERVAL_COLORS: INTERVAL_COLORS
+    intervalLabelForSemi: intervalLabelForSemi
   };
 })(window.SA);

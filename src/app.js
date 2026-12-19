@@ -30,7 +30,6 @@ window.SA = window.SA || {};
     shapeMode: 'auto',           /* auto | off | manual (scales/arpeggios tabs) */
     shapeFret: 0,                /* selected position, low-string root fret (auto mode) */
     shapeSel: { string: 0, fret: 0 }, /* manual shape anchor */
-    shapeSpan: 4,                /* (legacy) CAGED boxes are fixed 5-fret; kept for saved-settings compat */
     minFret: 0,
     maxFret: 22,
     hideOutside: false,
@@ -74,13 +73,6 @@ window.SA = window.SA || {};
   var bassBoard = null;
   var boardsByTab = {};
   var loopCount = 0;
-
-  /* Persistence removed in v1.5.22: app always starts fresh with defaults.
-   * saveSettings is now a no-op to avoid removing 47 call sites. */
-
-  function saveSettings() {
-    /* no-op: settings are not persisted between sessions */
-  }
 
   /* ================= helpers ================= */
 
@@ -186,7 +178,7 @@ window.SA = window.SA || {};
        * below), so `belowRoot` is a no-op here — passed for a uniform call. */
       return T.arpeggioShapes(state.tuning, rootPc(), currentSemis());
     }
-    return T.scaleShapes(state.tuning, rootPc(), currentSemis(), state.shapeSpan, state.belowRoot);
+    return T.scaleShapes(state.tuning, rootPc(), currentSemis(), state.belowRoot);
   }
 
   /* Index of the shape currently selected (manual: state.shapeSel anchor;
@@ -275,7 +267,6 @@ window.SA = window.SA || {};
     else arr.push({ string: string, fret: fret, midi: midi });
     /* keep low→high so loop order is predictable */
     arr.sort(function (a, b) { return a.midi - b.midi || a.string - b.string; });
-    saveSettings();
     updateCustomUI();
     refreshFretboards();
   }
@@ -291,7 +282,6 @@ window.SA = window.SA || {};
     state.patternEdit = false;
     var k = customKey();
     if (state[k] && !state[k].length) state[k] = null;
-    saveSettings();
     updateCustomUI();
     refreshFretboards();
     refreshEvents();            /* loop now uses the finalized pattern */
@@ -301,7 +291,6 @@ window.SA = window.SA || {};
   function clearCustomPattern() {
     state[customKey()] = null;
     state.patternEdit = false;
-    saveSettings();
     updateCustomUI();
     refreshFretboards();
     refreshEvents();            /* fall back to the shape / full neck */
@@ -681,7 +670,7 @@ window.SA = window.SA || {};
       keySel.appendChild(el('option', { value: k.id, text: k.label }));
     });
     keySel.value = state.key;
-    keySel.addEventListener('change', function () { state.key = keySel.value; onTheoryChange(); saveSettings(); });
+    keySel.addEventListener('change', function () { state.key = keySel.value; onTheoryChange(); });
     keyWrap.appendChild(keySel);
     bar.appendChild(keyWrap);
 
@@ -693,7 +682,7 @@ window.SA = window.SA || {};
       spellSel.appendChild(el('option', { value: o[0], text: o[1] }));
     });
     spellSel.value = state.spelling;
-    spellSel.addEventListener('change', function () { state.spelling = spellSel.value; onTheoryChange(); saveSettings(); });
+    spellSel.addEventListener('change', function () { state.spelling = spellSel.value; onTheoryChange(); });
     spellWrap.appendChild(spellSel);
     bar.appendChild(spellWrap);
 
@@ -712,7 +701,6 @@ window.SA = window.SA || {};
       refreshShapeSelector('shapeSel');
       refreshShapeSelector('shapeSel2');
       if (A.transport.running) refreshEvents();
-      saveSettings();
     });
     tuneWrap.appendChild(tuneSel);
     bar.appendChild(tuneWrap);
@@ -754,8 +742,8 @@ window.SA = window.SA || {};
       swingSel.appendChild(el('option', { value: o[0], text: o[1] }));
     });
     /* v1.5.18: restore the option whose numeric value is CLOSEST to the
-     * persisted ratio instead of hardcoding '0.667' — a saved 0.58/0.72 used
-     * to snap the select back to Classic while state kept the saved value
+     * selected ratio instead of hardcoding '0.667' — an off-grid 0.58/0.72
+     * used to snap the select back to Classic while state kept the real value
      * (UI/state desync). The default 2/3 maps cleanly to '0.667'. */
     var bestSwing = '0.667', bestDist = Infinity;
     Array.prototype.forEach.call(swingSel.options, function (o) {
@@ -768,7 +756,6 @@ window.SA = window.SA || {};
       A.transport.swingRatio = state.swingRatio;
       /* same reasoning as toggleFeel: snap the groove onto the next beat */
       if (A.transport.running) A.rephase();
-      saveSettings();
     });
     swingWrap.appendChild(swingSel);
     transport.appendChild(swingWrap);
@@ -788,7 +775,6 @@ window.SA = window.SA || {};
         refreshEvents();   /* loopBeats + event list for the NEW grid … */
         A.rephase();       /* … then snap the step clock back onto it */
       }
-      saveSettings();
     });
     subWrap.appendChild(subSel);
     transport.appendChild(subWrap);
@@ -797,7 +783,7 @@ window.SA = window.SA || {};
     var countWrap = el('label', { class: 'check' });
     var countCb = el('input', { type: 'checkbox', id: 'countCb' });
     countCb.checked = state.countIn;
-    countCb.addEventListener('change', function () { state.countIn = countCb.checked; saveSettings(); });
+    countCb.addEventListener('change', function () { state.countIn = countCb.checked; });
     countWrap.appendChild(countCb);
     countWrap.appendChild(document.createTextNode('Count-in'));
     transport.appendChild(countWrap);
@@ -833,7 +819,6 @@ window.SA = window.SA || {};
     if (inp) inp.value = String(state.bpm);
     if (sl) sl.value = String(state.bpm);
     updateSpeedHint();
-    saveSettings();
   }
 
   /* Speed-trainer feedback: the ramp is clamped at 240 BPM, so surface it
@@ -860,7 +845,6 @@ window.SA = window.SA || {};
     if (A.transport.running) A.rephase();
     updateFeelButton();
     updateSwingVisibility();
-    saveSettings();
   }
 
   function updateFeelButton() {
@@ -963,15 +947,14 @@ window.SA = window.SA || {};
     A.stop();
     A.setDrone(false);
     /* v1.5.18: Stop is a clean all-stop — the drone was sounding while the
-     * transport ran, so it just went silent here. Sync state + checkbox +
-     * storage instead of leaving #droneCb checked while no drone sounds
+     * transport ran, so it just went silent here. Sync state + checkbox
+     * instead of leaving #droneCb checked while no drone sounds
      * (UI/audio desync; the next Play would then restart a drone the user
      * never re-armed). */
     if (state.droneOn) {
       state.droneOn = false;
       var dcb = $('droneCb');
       if (dcb) dcb.checked = false;
-      saveSettings();
     }
     if (guitarBoard) guitarBoard.setActive(null);
     if (bassBoard) bassBoard.setActive(null);
@@ -1101,7 +1084,6 @@ window.SA = window.SA || {};
      * must not snap back to loop 0 / chord 0) */
     if (tab === 'cycle') updateCycleBanner(null);
     if (A.transport.running) refreshEvents();
-    saveSettings();
   }
 
   function updateTabs() {
@@ -1129,7 +1111,7 @@ window.SA = window.SA || {};
       groups[s.group].appendChild(el('option', { value: s.id, text: s.name }));
     });
     sel.value = state.scaleId;
-    sel.addEventListener('change', function () { state.scaleId = sel.value; onTheoryChange(); saveSettings(); });
+    sel.addEventListener('change', function () { state.scaleId = sel.value; onTheoryChange(); });
   }
 
   function buildArpSelector() {
@@ -1146,7 +1128,7 @@ window.SA = window.SA || {};
       groups[a.group].appendChild(el('option', { value: a.id, text: a.name }));
     });
     sel.value = state.arpId;
-    sel.addEventListener('change', function () { state.arpId = sel.value; onTheoryChange(); saveSettings(); });
+    sel.addEventListener('change', function () { state.arpId = sel.value; onTheoryChange(); });
   }
 
   function buildPatternSelector(containerId) {
@@ -1164,7 +1146,6 @@ window.SA = window.SA || {};
       var o = $(other);
       if (o) o.value = state.pattern;
       if (A.transport.running) refreshEvents();
-      saveSettings();
     });
   }
 
@@ -1222,7 +1203,6 @@ window.SA = window.SA || {};
         }
       }
       onShapeChange();
-      saveSettings();
     });
   }
 
@@ -1299,7 +1279,6 @@ window.SA = window.SA || {};
         state.minFret = p[1]; state.maxFret = p[2];
         syncClampUI();
         onClampChange();
-        saveSettings();
       });
       presets.appendChild(btn);
     });
@@ -1312,7 +1291,6 @@ window.SA = window.SA || {};
       state.hideOutside = hideCb.checked;
       syncClampUI();
       refreshFretboards();
-      saveSettings();
     });
     hideWrap.appendChild(hideCb);
     hideWrap.appendChild(document.createTextNode('Hide notes outside focus zone'));
@@ -1327,7 +1305,6 @@ window.SA = window.SA || {};
   function onClampChange() {
     refreshFretboards();
     if (A.transport.running) refreshEvents();
-    saveSettings();
   }
 
   /* ================= info strip ================= */
@@ -1348,7 +1325,7 @@ window.SA = window.SA || {};
       harmSel.appendChild(el('option', { value: o[0], text: o[1] }));
     });
     harmSel.value = state.cycleHarmony;
-    harmSel.addEventListener('change', function () { state.cycleHarmony = harmSel.value; onTheoryChange(); saveSettings(); });
+    harmSel.addEventListener('change', function () { state.cycleHarmony = harmSel.value; onTheoryChange(); });
 
     var depthSel = $('cycleDepthSel');
     depthSel.innerHTML = '';
@@ -1356,7 +1333,7 @@ window.SA = window.SA || {};
       depthSel.appendChild(el('option', { value: o[0], text: o[1] }));
     });
     depthSel.value = state.cycleDepth;
-    depthSel.addEventListener('change', function () { state.cycleDepth = depthSel.value; onTheoryChange(); saveSettings(); });
+    depthSel.addEventListener('change', function () { state.cycleDepth = depthSel.value; onTheoryChange(); });
 
     var orderSel = $('cycleOrderSel');
     orderSel.innerHTML = '';
@@ -1373,7 +1350,6 @@ window.SA = window.SA || {};
       _lastBannerLoop = _lastBannerIdx = -1;
       if (state.tab === 'cycle') updateCycleBanner(null);
       if (A.transport.running) refreshEvents();
-      saveSettings();
     });
 
     var barsSel = $('cycleBarsSel');
@@ -1386,7 +1362,6 @@ window.SA = window.SA || {};
       _lastBannerLoop = _lastBannerIdx = -1;
       if (state.tab === 'cycle') updateCycleBanner(null);
       if (A.transport.running) refreshEvents();
-      saveSettings();
     });
   }
 
@@ -1523,7 +1498,7 @@ window.SA = window.SA || {};
         sel.appendChild(el('option', { value: id, text: A.GUITAR_TONES[id] }));
       });
       sel.value = state.guitarTone;
-      sel.addEventListener('change', function () { state.guitarTone = sel.value; A.transport.guitarTone = sel.value; saveSettings(); });
+      sel.addEventListener('change', function () { state.guitarTone = sel.value; A.transport.guitarTone = sel.value; });
       g.appendChild(sel);
     }));
 
@@ -1535,8 +1510,8 @@ window.SA = window.SA || {};
         btnN.classList.toggle('active', state.labelMode === 'notes');
         btnI.classList.toggle('active', state.labelMode === 'intervals');
       }
-      btnN.addEventListener('click', function () { state.labelMode = 'notes'; refresh(); refreshFretboards(); saveSettings(); });
-      btnI.addEventListener('click', function () { state.labelMode = 'intervals'; refresh(); refreshFretboards(); saveSettings(); });
+      btnN.addEventListener('click', function () { state.labelMode = 'notes'; refresh(); refreshFretboards(); });
+      btnI.addEventListener('click', function () { state.labelMode = 'intervals'; refresh(); refreshFretboards(); });
       g.appendChild(btnN); g.appendChild(btnI);
       refresh();
     }));
@@ -1546,7 +1521,7 @@ window.SA = window.SA || {};
       var onWrap = el('label', { class: 'check' });
       var cb = el('input', { type: 'checkbox', id: 'bassCb' });
       cb.checked = state.bassOn;
-      cb.addEventListener('change', function () { state.bassOn = cb.checked; if (A.transport.running) refreshEvents(); saveSettings(); });
+      cb.addEventListener('change', function () { state.bassOn = cb.checked; if (A.transport.running) refreshEvents(); });
       onWrap.appendChild(cb); onWrap.appendChild(document.createTextNode('Enable bass'));
       g.appendChild(onWrap);
 
@@ -1555,7 +1530,7 @@ window.SA = window.SA || {};
         patSel.appendChild(el('option', { value: id, text: B.PATTERNS[id] }));
       });
       patSel.value = state.bassPattern;
-      patSel.addEventListener('change', function () { state.bassPattern = patSel.value; if (A.transport.running) refreshEvents(); saveSettings(); });
+      patSel.addEventListener('change', function () { state.bassPattern = patSel.value; if (A.transport.running) refreshEvents(); });
       g.appendChild(patSel);
 
       var toneSel = el('select', { id: 'bassToneSel' });
@@ -1563,7 +1538,7 @@ window.SA = window.SA || {};
         toneSel.appendChild(el('option', { value: id, text: A.BASS_TONES[id] }));
       });
       toneSel.value = state.bassTone;
-      toneSel.addEventListener('change', function () { state.bassTone = toneSel.value; A.transport.bassTone = toneSel.value; saveSettings(); });
+      toneSel.addEventListener('change', function () { state.bassTone = toneSel.value; A.transport.bassTone = toneSel.value; });
       g.appendChild(toneSel);
     }));
 
@@ -1575,10 +1550,9 @@ window.SA = window.SA || {};
       cb.addEventListener('change', function () {
         state.droneOn = cb.checked;
         /* v1.5.18: pass the tone too — without it the audio module kept its
-         * own 'saw' default, so toggling the drone on before Play ignored a
-         * persisted 'organ'/'strings' selection (UI/audio desync). */
+         * own 'saw' default, so toggling the drone on before Play ignored the
+         * selected 'organ'/'strings' tone (UI/audio desync). */
         A.setDrone(state.droneOn, rootPc(), state.droneVoicing, state.droneTone);
-        saveSettings();
       });
       onWrap.appendChild(cb); onWrap.appendChild(document.createTextNode('Enable drone'));
       g.appendChild(onWrap);
@@ -1591,7 +1565,6 @@ window.SA = window.SA || {};
       voicingSel.addEventListener('change', function () {
         state.droneVoicing = voicingSel.value;
         A.setDrone(state.droneOn, rootPc(), state.droneVoicing, state.droneTone);
-        saveSettings();
       });
       g.appendChild(voicingSel);
 
@@ -1603,7 +1576,6 @@ window.SA = window.SA || {};
       toneSel.addEventListener('change', function () {
         state.droneTone = toneSel.value;
         A.setDroneTone(state.droneTone);   /* rebuilds the stack if sounding */
-        saveSettings();
       });
       g.appendChild(toneSel);
     }));
@@ -1613,7 +1585,7 @@ window.SA = window.SA || {};
       var onWrap = el('label', { class: 'check' });
       var cb = el('input', { type: 'checkbox', id: 'metroCb' });
       cb.checked = state.metroOn;
-      cb.addEventListener('change', function () { state.metroOn = cb.checked; A.transport.metroOn = cb.checked; saveSettings(); });
+      cb.addEventListener('change', function () { state.metroOn = cb.checked; A.transport.metroOn = cb.checked; });
       onWrap.appendChild(cb); onWrap.appendChild(document.createTextNode('Enable metronome'));
       g.appendChild(onWrap);
 
@@ -1622,7 +1594,7 @@ window.SA = window.SA || {};
         toneSel.appendChild(el('option', { value: id, text: A.METRO_TONES[id] }));
       });
       toneSel.value = state.metroTone;
-      toneSel.addEventListener('change', function () { state.metroTone = toneSel.value; A.transport.metroTone = toneSel.value; saveSettings(); });
+      toneSel.addEventListener('change', function () { state.metroTone = toneSel.value; A.transport.metroTone = toneSel.value; });
       g.appendChild(toneSel);
 
       var feelSel = el('select', { id: 'metroFeelSel' });
@@ -1630,7 +1602,7 @@ window.SA = window.SA || {};
         feelSel.appendChild(el('option', { value: o[0], text: o[1] }));
       });
       feelSel.value = state.metroFeel;
-      feelSel.addEventListener('change', function () { state.metroFeel = feelSel.value; A.transport.metroFeel = feelSel.value; saveSettings(); });
+      feelSel.addEventListener('change', function () { state.metroFeel = feelSel.value; A.transport.metroFeel = feelSel.value; });
       g.appendChild(feelSel);
     }));
 
@@ -1639,7 +1611,7 @@ window.SA = window.SA || {};
       var onWrap = el('label', { class: 'check' });
       var cb = el('input', { type: 'checkbox', id: 'speedCb' });
       cb.checked = state.speedOn;
-      cb.addEventListener('change', function () { state.speedOn = cb.checked; updateSpeedHint(); saveSettings(); });
+      cb.addEventListener('change', function () { state.speedOn = cb.checked; updateSpeedHint(); });
       onWrap.appendChild(cb); onWrap.appendChild(document.createTextNode('Auto BPM ramp'));
       g.appendChild(onWrap);
 
@@ -1648,7 +1620,7 @@ window.SA = window.SA || {};
         stepSel.appendChild(el('option', { value: o[0], text: o[1] }));
       });
       stepSel.value = String(state.speedStep);
-      stepSel.addEventListener('change', function () { state.speedStep = +stepSel.value; updateSpeedHint(); saveSettings(); });
+      stepSel.addEventListener('change', function () { state.speedStep = +stepSel.value; updateSpeedHint(); });
       g.appendChild(stepSel);
 
       var everySel = el('select', { id: 'speedEverySel' });
@@ -1656,7 +1628,7 @@ window.SA = window.SA || {};
         everySel.appendChild(el('option', { value: n, text: 'every ' + n + ' loop' + (n === '1' ? '' : 's') }));
       });
       everySel.value = String(state.speedEvery);
-      everySel.addEventListener('change', function () { state.speedEvery = +everySel.value; updateSpeedHint(); saveSettings(); });
+      everySel.addEventListener('change', function () { state.speedEvery = +everySel.value; updateSpeedHint(); });
       g.appendChild(everySel);
 
       var hint = el('span', { id: 'speedHint', class: 'speed-hint hidden' });
@@ -1671,7 +1643,6 @@ window.SA = window.SA || {};
         state.showBassBoard = !state.showBassBoard;
         btn.textContent = state.showBassBoard ? 'Hide Bass Fretboard' : 'Show Bass Fretboard';
         $('bassBoardSection').classList.toggle('hidden', !state.showBassBoard);
-        saveSettings();
       });
       g.appendChild(btn);
     }));
@@ -1853,7 +1824,6 @@ window.SA = window.SA || {};
           A.transport.metroOn = state.metroOn;
           var cb = $('metroCb');
           if (cb) cb.checked = state.metroOn;
-          saveSettings();
           break;
         }
         case 'd': case 'D': {
@@ -1861,7 +1831,6 @@ window.SA = window.SA || {};
           A.setDrone(state.droneOn, rootPc(), state.droneVoicing, state.droneTone);
           var dcb = $('droneCb');
           if (dcb) dcb.checked = state.droneOn;
-          saveSettings();
           break;
         }
         case 'b': case 'B': {
@@ -1869,7 +1838,6 @@ window.SA = window.SA || {};
           var bcb = $('bassCb');
           if (bcb) bcb.checked = state.bassOn;
           if (A.transport.running) refreshEvents();
-          saveSettings();
           break;
         }
         case 'g': case 'G': {
@@ -1882,7 +1850,6 @@ window.SA = window.SA || {};
             gmb.textContent = gm ? 'Muted' : 'On';
             gmb.classList.toggle('muted', gm);
           }
-          saveSettings();
           break;
         }
         case 'ArrowUp':
@@ -1935,7 +1902,6 @@ window.SA = window.SA || {};
     belowRootCb.checked = !!state.belowRoot;
     belowRootCb.addEventListener('change', function () {
       state.belowRoot = belowRootCb.checked;
-      saveSettings();
       refreshFretboards();
       refreshEvents();                 /* run length may change */
       if (A.transport.running) A.rephase();
@@ -2118,7 +2084,7 @@ window.SA = window.SA || {};
     A.transport.metroFeel = state.metroFeel;
     A.transport.guitarTone = state.guitarTone;
     A.transport.bassTone = state.bassTone;
-    /* v1.5.18: push the persisted (or just-reset) drone tone into the audio
+    /* v1.5.18: push the current (or just-reset) drone tone into the audio
      * module at build time, so it takes effect even before Play is pressed —
      * the module's internal droneTone used to sit on its 'saw' default until
      * the user touched the tone select. */
@@ -2151,7 +2117,6 @@ window.SA = window.SA || {};
     loopCount = 0;
     clearBoardTimers();   /* v1.5.19: was the module-global activeNoteTimer */
     buildAllUI();
-    saveSettings();
   }
 
   function init() {
