@@ -79,6 +79,7 @@ not exported — the version/commit trail above is authoritative.
 
 ## Source-of-truth pointers
 
+- **Rules:** `AGENTS.md` (auto-loaded into every chat in this project).
 - Build: `python3 build.py` (19-suite gate) · `--bump patch|minor|major` ·
   `--push` · `--skip-tests`
 - Remote: `git@github.com:mshapiro222-cpu/scales-and-arpeggios-trainer.git`
