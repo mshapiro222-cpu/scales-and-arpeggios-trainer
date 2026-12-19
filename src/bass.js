@@ -210,12 +210,28 @@ window.SA = window.SA || {};
       var out = [];
       var sub = c.subdivision;
       var beats = c.loopBeats;
+      var rootPc = c.chord ? c.chord.rootPc : c.rootPc;
       /* Follow THIS bar's own chord: in cycle mode `c.chord` carries the
        * current chord's real quality, so Dm7 outlines D-F-A-C instead of
        * being painted with chord 0's arpeggio (Dmaj7) for the whole loop.
-       * `arpSemis` stays as the fallback for non-cycle contexts. */
-      var semis = (c.chord && c.chord.semis) || c.arpSemis || [0, 4, 7, 10];
-      var rootPc = c.chord ? c.chord.rootPc : c.rootPc;
+       * `arpSemis` stays as the fallback for non-cycle contexts. On the
+       * Scales tab NEITHER is set — the old `|| [0,4,7,10]` tail then played
+       * a dominant 7th over EVERY scale (E natural clashing against E♭ in
+       * C Natural Minor, B♭ foreign to C Major). Derive the tones from the
+       * scale's own pitch classes instead (same treatment walk() got):
+       * diatonic 1-3-5-7 when the scale has 7+ tones, the full tone set
+       * otherwise (pentatonic/blues), and [0,4,7,10] only when it is empty. */
+      var semis;
+      if (c.chord && c.chord.semis) semis = c.chord.semis;
+      else if (c.arpSemis) semis = c.arpSemis;
+      else {
+        var offs = Object.keys(c.scalePcs || {}).map(function (pc) {
+          return pcSub(+pc, rootPc);
+        }).sort(function (a, b) { return a - b; });
+        if (offs.length >= 7) semis = [offs[0], offs[2], offs[4], offs[6]];
+        else if (offs.length) semis = offs;
+        else semis = [0, 4, 7, 10];
+      }
       var totalSteps = beats * sub;
       /* build a low octave chord-tone sequence */
       var tones = semis.map(function (s) { return (rootPc + s) % 12; });

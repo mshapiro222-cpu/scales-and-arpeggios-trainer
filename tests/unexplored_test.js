@@ -2653,6 +2653,315 @@ async function partX() {
   }
 }
 
+/* ============================================================================
+ * PART Z — v1.5.21 fixes
+ * ==========================================================================
+ * Z1  Cycle 'random' restart repaint: the banner memo (_lastBannerLoop/
+ *     _lastBannerIdx) survived Stop, so restarting under a FRESH shuffle kept
+ *     the previous run's chord 0 on NOW PLAYING + the strip (memo match
+ *     suppressed every live repaint for the whole first chord). startPlayback
+ *     now re-arms the memo and repaints loop 0 at once. Two seeded runs with
+ *     different chord-0 chords prove the repaint; #beatProgress must reset to
+ *     '0%' on Stop (updateCycleBannerLive owns it while running, nothing
+ *     advances it after).
+ * Z2  Loop-boundary repaint ownership: onLoop(idx) fires ~120ms early inside
+ *     the lookahead scheduler while the audio clock is still in loop N.
+ *     Z2a (asc): the Bm7♭5 -> Cmaj7 transition stays clean across the boundary.
+ *     Z2b (random, seeded): the old onLoop repaint painted the NEXT loop's
+ *     chord array at index 6 onto NOW PLAYING 120ms early (a flash of the
+ *     wrong progression + a premature loop-N+1 shuffle). With the repaint
+ *     removed, nothing repaints inside onLoop and no foreign chord appears
+ *     around the boundary.
+ * Z3  Scales-tab bass 'follow': neither c.chord nor c.arpSemis is set there,
+ *     so the old [0,4,7,10] tail played a dominant 7th over every scale
+ *     (E natural in C Aeolian, B♭ in C Ionian). The generator now derives
+ *     1-3-5-7 from the scale's own pitch classes (full tone set for
+ *     pentatonic/blues). Membership oracle across five scales; differential
+ *     control: the Arpeggios tab (arpSemis set) still follows the arp.
+ * Z4  Custom-pattern re-sort on tuning change: (1,0)+(0,6) picked under E
+ *     Standard (45,46) reorder under Drop D (45,44) — currentPositions() must
+ *     re-sort by recomputed MIDI so 'up' never plays out of pitch order.
+ * Z5  rebuildBoards() kills pending per-board highlight timers on ALL tab
+ *     boards (the old clearBoardTimers only knew the active board + bass,
+ *     and rebuildBoards never called it at all).
+ * ========================================================================== */
+async function partZ() {
+  console.log('\n=== (Z) v1.5.21 fixes: banner restart/boundary, follow scale tones, pattern re-sort ===');
+
+  /* ---- Z1: 'random' restart repaints the NEW run's chord 0 ---- */
+  {
+    const { w, d, errors } = await boot(null);
+    await wait(60);
+    const nowTxt = () => { const e = d.querySelector('#nowChord .banner-chord'); return e ? e.textContent : null; };
+    const chipTxt = () => Array.from(d.querySelectorAll('#progressionStrip .prog-chip'), c => c.firstChild.textContent);
+    const bp = () => d.getElementById('beatProgress');
+
+    d.querySelector('[data-tab="cycle"]').click();
+    await wait(60);
+    setSel(w, d, 'cycleOrderSel', 'random');
+    setSel(w, d, 'cycleBarsSel', '1');
+
+    /* prime the audio context (its noise buffer burns real Math.random before
+     * we pin — after this, the cycle shuffle is the ONLY consumer) */
+    d.getElementById('playBtn').click();
+    await wait(40);
+    d.getElementById('playBtn').click();
+    await wait(20);
+
+    /* run 1 — seed 987654321 shuffles to [1,4,0,6,2,5,3]: chord 0 = Dm7 */
+    let s = 987654321;
+    w.Math.random = function () { s = (s * 1103515245 + 12345) % 2147483648; return s / 2147483648; };
+    d.getElementById('playBtn').click();
+    await pump(w, 0.6);
+    check('Z1: run 1 NOW shows the new shuffle\'s chord 0 (Dm7)', nowTxt() === 'Dm7', nowTxt());
+    check('Z1: beat progress advances while playing', parseFloat(bp().style.width) > 0, bp().style.width);
+    d.getElementById('playBtn').click();   /* stop */
+    check('Z1: #beatProgress resets to 0% on Stop', bp().style.width === '0%', bp().style.width);
+
+    /* run 2 — seed 42 shuffles to [0,1,5,2,6,3,4]: chord 0 = Cmaj7.
+     * Buggy: the memo still says (loop 0, chord 0) from run 1, so every live
+     * repaint is suppressed and NOW/strip stay frozen on run 1's Dm7. */
+    s = 42;
+    w.Math.random = function () { s = (s * 1103515245 + 12345) % 2147483648; return s / 2147483648; };
+    d.getElementById('playBtn').click();
+    await pump(w, 0.6);
+    check('Z1: restart repaints the NEW run\'s chord 0 (Cmaj7), not the previous run\'s (Dm7)',
+      nowTxt() === 'Cmaj7', nowTxt());
+    check('Z1: progression strip matches the NEW run\'s shuffle',
+      JSON.stringify(chipTxt()) === JSON.stringify(['Cmaj7', 'Dm7', 'Am7', 'Em7', 'Bm7♭5', 'Fmaj7', 'G7']),
+      chipTxt());
+    d.getElementById('playBtn').click();   /* stop */
+    check('Z1: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+
+  /* ---- Z2: loop-boundary repaints belong to the audio clock ---- */
+  {
+    const { w, d, errors } = await boot(null);
+    await wait(60);
+    const tr = () => w.SA.Audio.transport;
+    const nowTxt = () => { const e = d.querySelector('#nowChord .banner-chord'); return e ? e.textContent : null; };
+
+    d.querySelector('[data-tab="cycle"]').click();
+    await wait(60);
+    setBpmVal(w, d, 120);                  /* 28-beat loop = 14.0s per loop */
+    d.getElementById('playBtn').click();
+    await wait(40);
+    d.getElementById('playBtn').click();
+    await wait(20);
+
+    /* Z2a — ascending order: clean Bm7♭5 -> Cmaj7 across the 0->1 boundary */
+    d.getElementById('playBtn').click();
+    const boundary = tr()._startTime + 14.0;
+    let cap = null;
+    const origOnLoop = tr().onLoop;
+    tr().onLoop = function (idx) {
+      if (idx === 1 && !cap) {
+        const before = nowTxt();
+        origOnLoop.call(tr(), idx);
+        cap = { before: before, after: nowTxt(), at: w.__ctx.currentTime };
+      } else origOnLoop.call(tr(), idx);
+    };
+    const samples = [];
+    const poll = setInterval(() => { samples.push({ t: w.__ctx.currentTime, now: nowTxt() }); }, 4);
+    await pump(w, 14.6);
+    clearInterval(poll);
+    check('Z2a: onLoop(1) captured', !!cap, 'cap=' + JSON.stringify(cap));
+    check('Z2a: chord 6 (Bm7♭5) still legitimately playing when onLoop(1) fires ~120ms early',
+      !!cap && cap.before === 'Bm7♭5', cap && cap.before);
+    check('Z2a: onLoop does NOT repaint the banner (no flash inside the callback)',
+      !!cap && cap.before === cap.after, cap && (cap.before + ' -> ' + cap.after));
+    const afterBoundary = samples.filter(sm => sm.t >= boundary);
+    check('Z2a: banner transitions cleanly to Cmaj7 once loop 1 begins',
+      afterBoundary.length > 0 && afterBoundary[afterBoundary.length - 1].now === 'Cmaj7',
+      afterBoundary.length ? afterBoundary[afterBoundary.length - 1].now : 'no samples');
+    check('Z2a: no Bm7♭5 flash after entering loop 1 (audio-clock window)',
+      !samples.some(sm => sm.t >= boundary + 0.25 && sm.now === 'Bm7♭5'),
+      samples.filter(sm => sm.t >= boundary + 0.25 && sm.now === 'Bm7♭5').length + ' bad samples');
+    d.getElementById('playBtn').click();   /* stop */
+
+    /* Z2b — random order, seeded: loop 1's shuffle is the NEXT six draws of
+     * the same stream (generated by the live banner's look-ahead at chord 6
+     * of loop 0, well before the boundary). Seed 777: loop 0 = [4,3,6,2,5,0,1]
+     * (chord 0 G7 ... chord 6 Dm7), loop 1 = [0,6,1,2,3,5,4] (chord 0 Cmaj7,
+     * chord 6 G7). Buggy: onLoop(1) repaints loop 1's chords[6] = G7 onto NOW
+     * 120ms before the boundary — a flash of the wrong progression. */
+    setSel(w, d, 'cycleOrderSel', 'random');
+    await wait(30);
+    let s = 777;
+    w.Math.random = function () { s = (s * 1103515245 + 12345) % 2147483648; return s / 2147483648; };
+    d.getElementById('playBtn').click();
+    const boundary2 = tr()._startTime + 14.0;
+    let cap2 = null;
+    const origOnLoop2 = tr().onLoop;
+    tr().onLoop = function (idx) {
+      if (idx === 1 && !cap2) {
+        const before = nowTxt();
+        origOnLoop2.call(tr(), idx);
+        cap2 = { before: before, after: nowTxt() };
+      } else origOnLoop2.call(tr(), idx);
+    };
+    const samples2 = [];
+    const poll2 = setInterval(() => { samples2.push({ t: w.__ctx.currentTime, now: nowTxt() }); }, 4);
+    await pump(w, 14.6);
+    clearInterval(poll2);
+    check('Z2b: onLoop(1) captured (random order)', !!cap2, 'cap=' + JSON.stringify(cap2));
+    check('Z2b: banner stays on loop 0\'s chord 6 (Dm7) inside onLoop — no premature loop-1 repaint',
+      !!cap2 && cap2.before === 'Dm7' && cap2.after === 'Dm7',
+      cap2 && (cap2.before + ' -> ' + cap2.after));
+    check('Z2b: loop 1\'s chord 6 (G7) never flashes around the boundary',
+      !samples2.some(sm => sm.t >= boundary2 - 0.2 && sm.t <= boundary2 + 0.2 && sm.now === 'G7'),
+      samples2.filter(sm => sm.t >= boundary2 - 0.2 && sm.t <= boundary2 + 0.2 && sm.now === 'G7').length + ' bad samples');
+    const after2 = samples2.filter(sm => sm.t >= boundary2);
+    check('Z2b: loop 1 opens on its own fresh shuffle\'s chord 0 (Cmaj7)',
+      after2.length > 0 && after2[after2.length - 1].now === 'Cmaj7',
+      after2.length ? after2[after2.length - 1].now : 'no samples');
+    d.getElementById('playBtn').click();   /* stop */
+    check('Z2: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+
+  /* ---- Z3: Scales-tab 'follow' stays inside the scale ---- */
+  {
+    const { w, d, errors } = await boot(null);
+    await wait(60);
+    const tr = () => w.SA.Audio.transport;
+    d.querySelector('[data-tab="scales"]').click();
+    await wait(60);
+    setCb(w, d, 'bassCb', true);
+    setSel(w, d, 'bassPatternSel', 'follow');
+    /* prime the transport so getEvents is wired */
+    d.getElementById('playBtn').click();
+    await wait(40);
+    d.getElementById('playBtn').click();
+    await wait(20);
+
+    const T = w.SA.Theory;
+    const bassPcs = () => tr().getEvents(0).filter(e => e.chan === 'bass').map(e => ((e.midi % 12) + 12) % 12);
+    const scales = [
+      ['ionian', 'C Ionian (B♭ would be foreign)'],
+      ['aeolian', 'C Aeolian (E natural would clash)'],
+      ['harmonic', 'C Harmonic Minor'],
+      ['locrian', 'C Locrian'],
+      ['min_pent', 'C Minor Pentatonic']
+    ];
+    for (let i = 0; i < scales.length; i++) {
+      const id = scales[i][0];
+      setSel(w, d, 'scaleSel', id);
+      const evs = bassPcs();
+      const set = {};
+      T.SCALE_BY_ID[id].semis.forEach(sm => { set[sm % 12] = true; });   /* key C: rootPc 0 */
+      const bad = evs.filter(pc => !set[pc]);
+      check('Z3: follow bass — every pc of ' + scales[i][1] + ' is a scale tone',
+        evs.length > 0 && bad.length === 0,
+        'events=' + evs.length + ' bad=' + JSON.stringify(bad.slice(0, 4)));
+    }
+    /* differential control: on the Arpeggios tab arpSemis IS set, so 'follow'
+     * must still outline the arpeggio (Cmaj7: C-E-G-B over C Ionian) */
+    d.querySelector('[data-tab="arpeggios"]').click();
+    await wait(60);
+    setSel(w, d, 'arpSel', 'maj7');
+    const evsA = bassPcs();
+    const maj7 = {};
+    [0, 4, 7, 11].forEach(p => { maj7[p] = true; });
+    check('Z3: arpeggios-tab follow still outlines the arpeggio (C E G B)',
+      evsA.length > 0 && evsA.every(pc => maj7[pc]), JSON.stringify(evsA.slice(0, 8)));
+    check('Z3: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+
+  /* ---- Z4: custom pattern re-sorts by MIDI after a tuning change ---- */
+  {
+    const { w, d, errors } = await boot(null);
+    await wait(60);
+    const tr = () => w.SA.Audio.transport;
+    const st = () => w.SA.App.getState();
+    const clickHit = (string, fret) => {
+      const hit = d.querySelector('#guitarBoard .fb-hit[data-string="' + string + '"][data-fret="' + fret + '"]');
+      if (!hit) return false;
+      hit.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+      return true;
+    };
+    /* prime the transport so getEvents is wired */
+    d.getElementById('playBtn').click();
+    await wait(40);
+    d.getElementById('playBtn').click();
+    await wait(20);
+
+    /* pick A open (string 1, fret 0 = 45) then high-E 6th fret (string 0,
+     * fret 6 = 46) under E Standard — ascending as picked */
+    d.getElementById('customBtn').click();
+    const okPick = clickHit(1, 0) && clickHit(0, 6);
+    check('Z4: both fret clicks landed', okPick);
+    d.getElementById('customBtn').click();   /* Done — pattern live */
+    check('Z4: pattern stored under E Standard as [45, 46]',
+      JSON.stringify(st().customPatternScales.map(c => c.midi)) === '[45,46]',
+      st().customPatternScales);
+
+    /* Drop D drops string 0 to 38: (0,6) now sounds 44 — BELOW (1,0) = 45 */
+    setSel(w, d, 'tuneSel', 'dropd');
+    await wait(30);
+    check('Z4: tuning switched to dropd', st().tuning === 'dropd', st().tuning);
+    check('Z4: stored picks keep their original midis (recompute happens at play time)',
+      JSON.stringify(st().customPatternScales.map(c => c.midi)) === '[45,46]',
+      st().customPatternScales);
+
+    /* play: guitar events must come out ASCENDING [44, 45] */
+    d.getElementById('playBtn').click();
+    const evs = tr().getEvents(0).filter(e => e.chan === 'guitar');
+    const midis = evs.map(e => e.midi);
+    check('Z4: Drop-D loop plays the custom pattern ascending [44, 45] (not [45, 44])',
+      JSON.stringify(midis) === '[44,45]', midis);
+    d.getElementById('playBtn').click();   /* stop */
+    check('Z4: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+
+  /* ---- Z5: rebuildBoards() kills pending highlight timers on ALL boards ---- */
+  {
+    const { w, d, errors } = await boot(null);
+    await wait(60);
+    const FB = w.SA.Fretboard;
+    const boards = [];
+    const origG = FB.createGuitarBoard, origB = FB.createBassBoard;
+    FB.createGuitarBoard = function (c, o) { const b = origG.call(FB, c, o); boards.push(b); return b; };
+    FB.createBassBoard = function (c, o) { const b = origB.call(FB, c, o); boards.push(b); return b; };
+    const clickHit = (container, string, fret) => {
+      const hit = d.querySelector(container + ' .fb-hit[data-string="' + string + '"][data-fret="' + fret + '"]');
+      if (!hit) return false;
+      hit.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+      return true;
+    };
+
+    /* rebuild -> capture the fresh board set (3 tabs + bass) */
+    setSel(w, d, 'tuneSel', 'dropd');
+    await wait(30);
+    check('Z5: four boards captured after rebuild', boards.length === 4, boards.length);
+
+    /* pending highlights: click a fret on the SCALES board (active tab) ... */
+    check('Z5: scales-board click landed', clickHit('#guitarBoard', 2, 2));
+    /* ... and on the ARPEGGIOS board (switch first so the click routes there) */
+    d.querySelector('[data-tab="arpeggios"]').click();
+    await wait(20);
+    check('Z5: arpeggios-board click landed', clickHit('#guitarBoard2', 3, 2));
+
+    /* Spy on clearTimeout, then trigger another rebuild (tuning change).
+     * Buggy: rebuildBoards never cleared timers -> 0 clears, and the old
+     * clearBoardTimers only knew the ACTIVE board + bass.
+     * Fixed: clearBoardTimers() runs first and kills every board's pending
+     * timer (not just the active one's) -> >= 2 clears. */
+    let cleared = 0;
+    const origClear = w.clearTimeout;
+    w.clearTimeout = function (id) { cleared++; return origClear.call(w, id); };
+    setSel(w, d, 'tuneSel', 'standard');
+    w.clearTimeout = origClear;
+    check('Z5: rebuild kills pending highlight timers on ALL tab boards (>= 2 cleared)',
+      cleared >= 2, 'cleared=' + cleared);
+    check('Z5: no errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    w.close();
+  }
+}
+
 /* ============================================================================ */
 (async function main() {
   console.log('Exploration suite — untested functionalities & corrupted settings');
@@ -2682,6 +2991,7 @@ async function partX() {
   if (run('V')) await partV();
   if (run('W')) await partW();
   if (run('X')) await partX();
+  if (run('Z')) await partZ();
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) {
     console.log('\nFAILURES:');

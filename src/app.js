@@ -335,7 +335,14 @@ window.SA = window.SA || {};
       return cp.map(function (p) {
         var midi = T.midiForPosition(state.tuning, p.string, p.fret);
         return { string: p.string, fret: p.fret, pc: midi % 12, midi: midi };
-      });
+      })
+        /* v1.5.21: a tuning change can REORDER pitches — (string 0, fret 6)
+         * sounds 46 under E Standard but 44 under Drop D, dropping below
+         * (string 1, fret 0) = 45. state keeps the pick order from when the
+         * notes were chosen (sorted under the OLD tuning), so without this
+         * re-sort a 'up' pattern played out of pitch order after a switch.
+         * Same comparator toggleCustomNote() uses at pick time. */
+        .sort(function (a, b) { return a.midi - b.midi || a.string - b.string; });
     }
     var shapes = computeShapes();
     if (shapes.length) {
@@ -1006,6 +1013,16 @@ window.SA = window.SA || {};
      * survive into the next playthrough, or every restart replays the same
      * "random" progression (start() resets the loop index to 0). */
     cycleOrderCache = {};
+    /* v1.5.21: a restart must re-arm the banner memo AND repaint at once.
+     * 'random' orders reshuffle per loop index, so the new run's chord 0 is a
+     * DIFFERENT chord than the previous run's — with the memo still holding
+     * the previous run's (loop 0, chord 0), the first live tick matches the
+     * memo and suppresses the repaint, freezing the banner on the previous
+     * run's chord 0 for the whole first chord (1-4 bars). updateCycleBanner(0)
+     * forces loop 0's fresh shuffle (the cache above was just cleared) and
+     * paints its chord 0 immediately. */
+    _lastBannerLoop = _lastBannerIdx = -1;
+    if (state.tab === 'cycle') updateCycleBanner(0);
     A.transport.bpm = state.bpm;
     A.transport.swing = state.swing;
     A.transport.swingRatio = state.swingRatio;
@@ -1020,7 +1037,15 @@ window.SA = window.SA || {};
     A.transport.getEvents = buildLoopEvents;
     A.transport.onLoop = function (idx) {
       loopCount = idx;
-      if (state.tab === 'cycle') updateCycleBanner(idx);
+      /* v1.5.21: NO banner repaint here. onLoop(idx) fires ~120ms early, from
+       * inside the lookahead scheduler, while the audio clock is still in the
+       * PREVIOUS loop — currentCycleChordIndex() then still reports chord 6 of
+       * loop N, so updateCycleBanner(idx) painted Loop N+1's chord array at
+       * index 6 onto NOW PLAYING (a flash of the wrong progression 120ms
+       * before the boundary), and in 'random' mode it generated loop N+1's
+       * shuffle prematurely. updateCycleBannerLive() — driven by the audio
+       * clock, with a memo that forces a repaint whenever loopIdx changes —
+       * owns loop-boundary repaints cleanly. */
       /* speed trainer */
       if (state.speedOn && idx > 0 && idx % state.speedEvery === 0) {
         setBpm(state.bpm + state.speedStep);
@@ -1059,6 +1084,11 @@ window.SA = window.SA || {};
     if (guitarBoard) guitarBoard.setActive(null);
     if (bassBoard) bassBoard.setActive(null);
     clearBoardTimers();   /* v1.5.19: no highlight may outlive the transport */
+    /* v1.5.21: #beatProgress is owned by updateCycleBannerLive(); once the
+     * transport stops nothing advances it, so a mid-bar Stop left the bar
+     * frozen partway across. Reset to 0% so the cycle tab starts clean. */
+    var bp = $('beatProgress');
+    if (bp) bp.style.width = '0%';
     $('playBtn').textContent = '▶ Play';
     $('playBtn').classList.remove('playing');
   }
@@ -1077,7 +1107,17 @@ window.SA = window.SA || {};
   }
 
   function clearBoardTimers() {
-    [guitarBoard, bassBoard].forEach(function (b) {
+    /* v1.5.21: every tab board owns its own clear timer (scheduleNoteClear is
+     * per-board). Clearing only the ACTIVE board + bass let a hidden tab's
+     * board keep a pending timer whose callback could re-light its dot after
+     * Stop — and rebuildBoards() replaces boardsByTab wholesale, orphaning
+     * the old boards' timers. Clear every board we know about. */
+    var boards = [guitarBoard, bassBoard];
+    Object.keys(boardsByTab || {}).forEach(function (tab) {
+      var b = boardsByTab[tab];
+      if (boards.indexOf(b) < 0) boards.push(b);
+    });
+    boards.forEach(function (b) {
       if (b && b._clearTimer) { clearTimeout(b._clearTimer); b._clearTimer = null; }
     });
   }
@@ -1802,6 +1842,11 @@ window.SA = window.SA || {};
   /* Full rebuild: all three tab boards + the bass board (e.g. after a tuning
    * change, since boards bake open-string pitches at construction time). */
   function rebuildBoards() {
+    /* v1.5.21: kill pending per-board clear timers BEFORE the boards are
+     * replaced — rebuildBoards runs on tuning changes (possibly mid-play),
+     * and the old boards' timers would otherwise outlive them and fire
+     * setActive() on orphaned boards. */
+    clearBoardTimers();
     boardsByTab = {};
     guitarBoard = null;
     ensureBoardForTab('scales');
