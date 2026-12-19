@@ -7,7 +7,7 @@
 **Last updated:** 2026-12-19 (independent audit: dead-code cleanup)
 **Current version:** v1.5.23 (`157c706`)
 **Tree:** clean · **GitHub:** `origin/main` in sync · **Gate:** 19/19 suites green
-**Backup:** `/workspace/Scales & Arpeggios BACKUP v1.5.23.zip` (8.9 MB, 575 files, integrity-verified; excludes `node_modules` + `archive/`, includes `.git`)
+**Backup:** `/workspace/Scales & Arpeggios BACKUP v1.5.23.zip` (8.9 MB, 578 files at creation, integrity-verified; excludes `node_modules` + `archive/`, includes `.git`)
 
 ---
 
